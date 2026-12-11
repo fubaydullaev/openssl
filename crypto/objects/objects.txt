@@ -2072,3 +2072,33 @@ tcg-tr-category 37 : tcg-tr-cat-PublicKey 								: Public Key Trait Category
 nistKems 1 : id-alg-ml-kem-512  : ML-KEM-512
 nistKems 2 : id-alg-ml-kem-768  : ML-KEM-768
 nistKems 3 : id-alg-ml-kem-1024 : ML-KEM-1024
+# Uzbekistan O'zMSt algorithm identifiers
+member-body 860 : ISO-UZ : Uzbekistan
+Uzbekistan 3 15 2 : id-uz-ozmst-algorithms : O'zMSt algorithms
+id-uz-ozmst-algorithms 1 : id-uz-ozmst-signature-algorithms : O'zMSt signature algorithms
+id-uz-ozmst-signature-algorithms 2 : id-uz-ozmst-286-alg2 : O'zMSt 286-2024 algorithm 2
+id-uz-ozmst-286-alg2 1 : id-uz-ozmst-286-key-alg2 : O'zMSt 286-2024 algorithm 2 key
+id-uz-ozmst-286-key-alg2 1 : id-uz-ozmst-286-key-param-a : O'zMSt 286-2024 key parameter A
+id-uz-ozmst-286-key-alg2 2 : id-uz-ozmst-286-key-param-b : O'zMSt 286-2024 key parameter B
+id-uz-ozmst-286-key-alg2 3 : id-uz-ozmst-286-key-param-c : O'zMSt 286-2024 key parameter C
+id-uz-ozmst-286-key-alg2 4 : id-uz-ozmst-286-key-param-d : O'zMSt 286-2024 key parameter D
+id-uz-ozmst-286-key-alg2 5 : id-uz-ozmst-286-key-param-xcha : O'zMSt 286-2024 key exchange parameter A
+id-uz-ozmst-286-key-alg2 6 : id-uz-ozmst-286-key-param-xchb : O'zMSt 286-2024 key exchange parameter B
+id-uz-ozmst-286-key-alg2 7 : id-uz-ozmst-286-key-param-xchc : O'zMSt 286-2024 key exchange parameter C
+id-uz-ozmst-286-alg2 2 : id-uz-ozmst-286-signature-alg2 : O'zMSt 286-2024 algorithm 2 signature
+id-uz-ozmst-286-signature-alg2 2 : id-uz-ozmst-286-with-285-alg2 : O'zMSt 286-2024 with 285-2024 algorithm 2
+id-uz-ozmst-286-with-285-alg2 1 : id-uz-ozmst-286-with-285-param-test : O'zMSt signature test parameter
+id-uz-ozmst-286-with-285-alg2 2 : id-uz-ozmst-286-with-285-param-a : O'zMSt signature parameter A
+id-uz-ozmst-286-with-285-alg2 3 : id-uz-ozmst-286-with-285-param-b : O'zMSt signature parameter B
+id-uz-ozmst-286-with-285-alg2 4 : id-uz-ozmst-286-with-285-param-c : O'zMSt signature parameter C
+id-uz-ozmst-286-with-285-alg2 5 : id-uz-ozmst-286-with-285-param-d : O'zMSt signature parameter D
+id-uz-ozmst-algorithms 2 : id-uz-ozmst-cipher-algorithms : O'zMSt cipher algorithms
+id-uz-ozmst-cipher-algorithms 3 : id-uz-ozmst-270-alg3 : O'zMSt 270-2024 algorithm 3
+id-uz-ozmst-270-alg3 1 : id-uz-ozmst-270-alg3-params : O'zMSt 270-2024 algorithm 3 parameters
+id-uz-ozmst-270-alg3-params 0 : id-uz-ozmst-270-alg3-param-test : O'zMSt 270-2024 algorithm 3 test parameter
+id-uz-ozmst-270-alg3-params 1 : id-uz-ozmst-270-alg3-param-a : O'zMSt 270-2024 algorithm 3 parameter A
+id-uz-ozmst-algorithms 3 : id-uz-ozmst-digest-algorithms : O'zMSt digest algorithms
+id-uz-ozmst-digest-algorithms 2 : id-uz-ozmst-285-alg2 : O'zMSt 285-2024 algorithm 2
+id-uz-ozmst-285-alg2 1 : id-uz-ozmst-285-alg2-params : O'zMSt 285-2024 algorithm 2 parameters
+id-uz-ozmst-285-alg2-params 0 : id-uz-ozmst-285-alg2-param-test : O'zMSt 285-2024 algorithm 2 test parameter
+id-uz-ozmst-285-alg2-params 1 : id-uz-ozmst-285-alg2-param-a : O'zMSt 285-2024 algorithm 2 parameter A
