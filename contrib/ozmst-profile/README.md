@@ -79,3 +79,39 @@ vectors. The helper selects no default production profile and makes no
 claim of deployment security or authoritative OID binding.
 
 Source: https://al-fargoniy.uz/index.php/journal/article/view/1399
+
+## Public GOST reference comparison
+
+RFC 4357 sections 11.1, 11.2 and 11.4 publish GOST reference parameters
+under the original Russian OIDs. The numerical catalog contains six curve
+identifiers (including exchange aliases), two digest S-boxes and five
+cipher S-boxes. S-box nibbles are unpacked and transposed into K1..K8 row
+order, and the curve cofactor is inferred from the Hasse interval and q.
+Exact numerical matches can be compared against any explicitly supplied
+candidate profile. An equal value does not establish an Ozmst OID binding.
+
+    python -B contrib/ozmst-profile/reference_compare.py --profile candidate.json
+    python -B contrib/ozmst-profile/reference_compare.py --sample sample.cer --kind certificate
+    python -B contrib/ozmst-profile/test_reference_compare.py
+
+The certificate shape check compares the RFC 4491 structural convention,
+including an encapsulated 64-octet public key, two parameter OIDs, a raw
+64-octet signature, and omitted signature parameters. It does not infer
+coordinate or scalar byte order from lengths. The public RFC 4491 section
+4.2 example certificate uses its original GOST OIDs and has a verified
+self-signature with little-endian x||y, big-endian s||r and a little-endian
+digest integer. The test fixture's TBSCertificate digest was computed
+with the explicit RFC 4357 CryptoPro hash table using the independent
+libsodium digest implementation. The Python arithmetic checks the fixture
+and rejects two altered inputs. No certificate trust-chain validation or
+national-profile assignment is implied.
+
+Sources: https://www.rfc-editor.org/rfc/rfc4357 and
+https://www.rfc-editor.org/rfc/rfc4491#section-4.2.
+
+Independent native checks exercised all six original RFC curve identifiers
+with the three private scalars 1, 2 and q-1 and six boundary digest values:
+108 generated signatures verified and 108 zero-signature inputs rejected.
+The same companion verified the public RFC 4491 signature after explicit
+byte-order conversion, and the public Annex C test-table fixture exactly
+matches RFC 4357 digest TestParamSet. These are scoped reference checks. The five RFC cipher tables each passed 16 direct-reference block comparisons and decryption round trips (80 each).
