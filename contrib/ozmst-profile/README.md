@@ -54,3 +54,28 @@ Sources checked on 2026-12-21 include the locally retained standard text, the
 and the [official E-IMZO documents page](https://e-imzo.soliq.uz/documents/).
 None of these observations establishes a complete authoritative profile.
 The supplied standards PDFs and CNG code are excluded.
+
+## Published research interpretation of 128-bit framing
+
+Orif Allanov's 2026 cryptanalysis of Ozmst 285:2024 algorithm 1 (pp. 259–260)
+describes two trailer blocks, checksum reduction modulo the block width,
+big-endian length encoding and initialization from the first block. This
+supports studying a two-trailer 128-bit interpretation alongside the
+literal 256-bit trailer widths in the standard text. The paper also reports
+cryptanalytic concerns about the 128-bit mode.
+
+The research-only helper emits a 32-byte trailer: 16-byte bit length followed
+by 16-byte checksum. It counts the original message length, zero fills a
+partial final block, and reduces the checksum modulo 2^128. The caller
+explicitly chooses the checksum byte order for both block interpretation
+and serialization; the reviewed research does not settle this detail.
+
+    python -B contrib/ozmst-profile/framing128.py message.bin --checksum-byte-order big
+    python -B contrib/ozmst-profile/test_framing128.py
+
+The result can be supplied to existing explicitly framed crypto adapters.
+The cases are independent serialization tests, not official known-answer
+vectors. The helper selects no default production profile and makes no
+claim of deployment security or authoritative OID binding.
+
+Source: https://al-fargoniy.uz/index.php/journal/article/view/1399
