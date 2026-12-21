@@ -115,3 +115,54 @@ with the three private scalars 1, 2 and q-1 and six boundary digest values:
 The same companion verified the public RFC 4491 signature after explicit
 byte-order conversion, and the public Annex C test-table fixture exactly
 matches RFC 4357 digest TestParamSet. These are scoped reference checks. The five RFC cipher tables each passed 16 direct-reference block comparisons and decryption round trips (80 each).
+
+## Public specimen candidate search and legacy E-IMZO evidence
+
+The public ImzoKit SDK's legacy mobile hash vectors identify the CryptoPro
+digest table. Independently hashing its published eleven byte-input tests with
+our native explicit-table implementation matched ten with RFC 4357 digest
+OID 1.2.643.2.2.30.1; the test table 1.2.643.2.2.30.0 matched none. The
+empty-message case differed: the current explicit-table implementation
+absorbs an extra zero block, while the public SDK expects the conventional
+two-trailer empty digest. This is a legacy compatibility observation; it
+does not identify a production Ozmst 285:2024 parameter OID. Existing
+explicit-table API behavior has been preserved.
+
+Source: https://github.com/ulugbek-erkinov/imzokit/blob/8c9ede17ffa19aac0b3da774cab51ccef68a190a/spec/vectors/ozdst1106.json
+
+For a public DER CSR or self-issued X.509 certificate, the candidate search
+uses the supplied Ozmst-enabled libsodium library to hash the actual signed
+DER using both RFC 4357 digest tables. It enumerates the four distinct
+reference curves (retaining the aliases), raw or OCTET STRING key
+encodings, coordinate order and byte order, raw or DER pair signature
+encodings, scalar order and digest integer byte order. It accepts matches
+only after curve/subgroup validation and signature verification.
+
+    python -B contrib/ozmst-profile/candidate_pki_search.py --sample public.csr --kind csr --libsodium path/to/libsodium.dll
+    python -B contrib/ozmst-profile/test_candidate_pki_search.py
+
+The synthetic CSR has explicitly invented national OID associations for
+testing and contains no real subject identity. Its digests were calculated
+using the native explicit-table hash implementation. No private key,
+subject attributes, public key values or signature bytes from an input
+specimen are printed. A match is evidence about that specimen and the
+finite reference catalog; no match may mean the specimen uses another
+curve, table, encoding or algorithm. Certificate chain trust and national
+production assignments are outside this search.
+
+Public E-IMZO download and documentation pages and the government-issued
+certificate registry law were reviewed. No publicly downloadable,
+independently authenticated Ozmst 2024 DER specimen or numeric production
+crosswalk was established by that search. Existing standards PDFs are
+local and are excluded from the published test artifacts.
+
+Reproduce the legacy vector comparison using the pinned public JSON linked
+above (download it separately):
+
+    python -B contrib/ozmst-profile/check_legacy_hash_vectors.py --vectors ozdst1106.json --libsodium path/to/libsodium.dll
+
+The synthetic CSR and RFC 4491 public certificate each produced a single
+verified candidate combination in a full-message native digest run:
+CryptoPro-A/XchA alias pair, CryptoPro digest table, wrapped little-endian
+x||y public key, raw big-endian s||r signature, little-endian digest integer.
+Only the RFC sample has an independently published GOST encoding.
