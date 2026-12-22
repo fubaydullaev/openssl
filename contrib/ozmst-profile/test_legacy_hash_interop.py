@@ -6,7 +6,7 @@ from candidate_pki_search import native_digest
 from reference_compare import catalog, table_bytes
 
 
-def check(library, vectors):
+def check(library, vectors, expected_count=11):
     table = table_bytes(catalog()["hash"]["1.2.643.2.2.30.1"])
     legacy = native_digest(library, False)
     original = native_digest(library, True)
@@ -22,7 +22,7 @@ def check(library, vectors):
         if legacy(msg, table).hex() != expected or original(msg, table).hex() != prior:
             raise ValueError(f"Digest mismatch at case {count}")
         count += 1
-    if count != 11:
+    if count != expected_count:
         raise ValueError("Unexpected vector count")
     return count
 
@@ -32,6 +32,7 @@ if __name__ == "__main__":
     parser.add_argument("--libsodium", type=Path, required=True)
     parser.add_argument("--vectors", type=Path,
                         default=Path(__file__).parent / "legacy-hash-interop.vec")
+    parser.add_argument('--count', type=int, default=11)
     args = parser.parse_args()
-    n = check(args.libsodium, args.vectors)
+    n = check(args.libsodium, args.vectors, args.count)
     print(f"libsodium: {n} legacy and {n} original-policy cases passed")

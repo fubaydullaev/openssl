@@ -251,3 +251,51 @@ does not establish full upstream test-suite coverage or PKI trust.
 
 Sources: https://www.rfc-editor.org/rfc/rfc7836#appendix-A.2
 and https://www.rfc-editor.org/rfc/rfc9215#appendix-C.
+
+## Synthetic PKI signature exchange
+
+The public test corpus contains 180 complete objects produced from 36
+synthetic TBS/content inputs with five real signature backends: 60
+PKCS#10 CSRs, 80 X.509 certificates (issuer and leaf pairs), and 40
+attached CMS SignedData objects with an external signer certificate.
+This exercises issuer-key verification, CMS issuer-and-serial binding
+and both raw and OCTET STRING public-key encapsulation. Every profile
+contains an explicitly selected TC26 reference curve and CryptoPro
+digest table. The national OIDs used in these fixtures are deliberately
+test-only associations; they must not be used as production mappings.
+
+The narrow explicit verifier checks exact algorithm identifiers,
+signed DER/content, signer subgroup membership and signature arithmetic.
+It supports direct attached CMS id-data with one signer, no signed
+attributes, and a separately supplied signer certificate. It verifies
+the certificate issuer name; certificate signatures are tested separately.
+It does not perform certificate trust or policy validation.
+
+All 180 synthetic objects verify independently with the native explicit
+digest adapter. All extracted signatures were tested through the five
+actual cryptographic backends (900 positive, 3600 boundary rejections).
+The 36 exact signed-message digests matched all five backends under
+both empty-message modes (360 comparisons). OpenSSL and Java/C# ASN.1
+PKI parsers each completed 180 byte-for-byte structural DER round trips;
+Botan's generic recursive DER decoder also completed 180. These scoped
+backend comparisons used the retained verified builds. They do not
+establish automatic native national PKI algorithm registration.
+
+    python -B contrib/ozmst-profile/test_pki_exchange.py --libsodium path/to/libsodium.dll
+    python -B contrib/ozmst-profile/test_legacy_hash_interop.py --libsodium path/to/libsodium.dll --vectors contrib/ozmst-profile/pki-hash.vec --count 36
+    python -B contrib/ozmst-profile/prepare_pki_exchange.py export --output local-test-folder
+
+The language-specific digest runners take pki-hash.vec and the expected
+count 36. The language-specific DER runners consume the generated
+pki-der.vec file. The prepare/assemble actions generate the test TBS
+inputs and package public test signatures; pki-cases.vec and
+pki-signatures.vec record the actual 36 cases and 180 signatures.
+No certificate from a real person or an operational private key is
+included. The published test scalars are deliberately synthetic.
+
+Public structural specifications:
+https://www.rfc-editor.org/rfc/rfc2986,
+https://www.rfc-editor.org/rfc/rfc5280, and
+https://www.rfc-editor.org/rfc/rfc5652.
+Public searches of the national algorithm and parameter OIDs yielded
+no authoritative 2024 national curve, S-box or PKI profile assignment.
