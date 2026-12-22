@@ -115,6 +115,14 @@ def extract(data, kind, profile, issuer=None, detached_content=None, digest_func
     else:
         raise Invalid("Unsupported specimen type")
     matches_algorithm(sigalg, profile["pki"]["signature"])
+    public = signer_point(spki, profile)
+    require(len(signature) == 64 and profile["pki"]["signature"]["encoding"] == "sr_big",
+            "Unsupported signature encoding")
+    s, r = (int.from_bytes(signature[i:i+32], "big") for i in (0, 32))
+    return signed, public, r, s
+
+
+def signer_point(spki, profile):
     key = children(spki)
     require(len(key) == 2, "Malformed signer SPKI")
     matches_algorithm(algorithm(key[0]), profile["pki"]["public_key"])
@@ -125,17 +133,18 @@ def extract(data, kind, profile, issuer=None, detached_content=None, digest_func
         public = wrapped[1]
     else:
         require(profile["pki"]["public_key"]["encoding"] == "raw", "Unknown key encoding")
-    require(len(public) == 64 and len(signature) == 64, "Expected two fixed-width components")
-    require(profile["pki"]["signature"]["encoding"] == "sr_big" and
-            profile["pki"]["public_key"]["byte_order"] == "little" and
-            profile["pki"]["digest"]["integer_order"] == "little", "Unsupported test encoding")
-    x, y = (int.from_bytes(public[i:i+32], "little") for i in (0, 32))
-    s, r = (int.from_bytes(signature[i:i+32], "big") for i in (0, 32))
-    return signed, (x, y), r, s
+    require(len(public) == 64 and profile["pki"]["public_key"]["byte_order"] == "little",
+            "Unsupported public-key encoding")
+    return tuple(int.from_bytes(public[i:i+32], "little") for i in (0, 32))
 
 
 def verify(data, kind, profile, digest_function, issuer=None, detached_content=None):
     signed, public, r, s = extract(data, kind, profile, issuer, detached_content, digest_function)
+    return verify_components(signed, public, r, s, profile, digest_function)
+
+
+def verify_components(signed, public, r, s, profile, digest_function):
+    require(profile["pki"]["digest"]["integer_order"] == "little", "Unsupported digest order")
     p, a, b, q, gx, gy, _ = curve_tuple(profile["curve"])
     x, y = public
     require(0 <= x < p and 0 <= y < p and (y*y-x*x*x-a*x-b) % p == 0 and

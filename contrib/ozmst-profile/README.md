@@ -360,3 +360,33 @@ Sources: https://www.rfc-editor.org/rfc/rfc5652,
 https://www.rfc-editor.org/rfc/rfc5208,
 https://www.rfc-editor.org/rfc/rfc7292, and
 https://www.rfc-editor.org/rfc/rfc5280.
+
+## Multiple signers and revocation interoperability
+
+The explicit-profile CMS verifier now accepts multiple issuer-and-serial
+signers with embedded X.509 certificates and direct complete CRLs. All
+signers must validate, roots must be provided independently, and CRL
+issuer, validity, signature, key usage and revoked serials are checked.
+The corpus contains 36 signature cases and 180 signatures from the five
+existing backend implementations, assembled into 20 two-signer groups
+with attached, detached and revoked variants.
+
+    python -B contrib/ozmst-profile/test_multi_cms.py --digest path/to/libsodium.dll
+
+This fixture checks valid attached/detached CMS, revoked signers, wrong
+content, absent trust, duplicate signer IDs, corrupted CRLs and expired
+CRLs. The Java PKIX test bridge uses the standard BC path validator on the
+same public synthetic certificates and CRLs (40 accepted, 20 revoked).
+The separate application operator test exercises CSR creation, enrollment
+verification and tamper rejection (20 each). The OpenSC test fixture
+exercises a synthetic PKCS#11 raw-signing session with explicit test key
+and vendor mechanism, including size queries, retry and logout.
+
+The bridge registrations are process-local, with synthetic numeric
+profiles only. The portable verifier supports bounded direct chains and
+direct complete CRLs; generalized CMS certificate choices, indirect/delta
+CRLs and all path-policy combinations are outside its scope. Physical
+token drivers and deployed CA/signing servers require separate validation.
+National curve, S-box and PKI production assignments remain unverified.
+Sources: https://www.rfc-editor.org/rfc/rfc5652 and
+https://www.rfc-editor.org/rfc/rfc5280.
