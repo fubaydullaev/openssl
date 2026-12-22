@@ -210,3 +210,44 @@ also does not establish the 2024 S-box assignments.
 
 Sources: https://lex.uz/docs/-7067656 and
 https://spaceknowladge.com/index.php/JOISR/article/download/6420/6653/12013
+
+## TC26 reference expansion and cross-library interoperability
+
+The extended catalog adds the 256-bit TC26 A curve from RFC 7836 Appendix
+A.2 (cofactor four) and the original TC26 B/C/D OIDs from RFC 9215
+Appendix C, whose numerical domains equal CryptoPro A/B/C respectively.
+The base RFC 4357 catalog remains available separately. The public
+specimen scanner now searches five distinct numerical domains under ten
+original reference identifiers, preserving aliases. The profile comparator
+reports TC26 numerical matches separately. No national Ozmst alias is
+assigned. The 2024 national production bindings remain unverified.
+
+The test-only `tc26-cases.vec` contains 36 cases across TC26 A–D with
+three deliberately public scalar values and three digest boundary values.
+`tc26-signatures.vec` contains 180 generated signatures from the five
+independent OpenSSL, Botan, Java, C# and libsodium implementations. The
+actual backends completed 900 verification operations and 3,600 invalid
+scalar rejections. The standalone Python test independently verifies all
+180 signatures and checks the case and participant inventory.
+
+    python -B contrib/ozmst-profile/test_tc26_reference.py
+    python -B contrib/ozmst-profile/test_tc26_signature_exchange.py
+
+The public legacy digest corpus `legacy-hash-interop.vec` encodes the
+eleven pinned ImzoKit inputs as exact bytes or a deterministic 100,000-byte
+pattern. The five actual backends passed all eleven in both compatibility
+modes (110 checks). Language-specific runners are included in their
+respective crypto forks, with the shared native Python runner available
+in every fork. The original-policy empty digest is intentionally
+different; all nonempty outputs coincide.
+
+    python -B contrib/ozmst-profile/test_legacy_hash_interop.py --libsodium path/to/libsodium.dll
+
+The C/C++ and managed runners need the Ozmst-enabled provider or the
+appropriate fork build. They take the shared vector file as their first
+argument. The signature exchange uses public synthetic scalars and
+previously verified scoped native/managed backend builds; this evidence
+does not establish full upstream test-suite coverage or PKI trust.
+
+Sources: https://www.rfc-editor.org/rfc/rfc7836#appendix-A.2
+and https://www.rfc-editor.org/rfc/rfc9215#appendix-C.

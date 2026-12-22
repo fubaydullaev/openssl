@@ -140,7 +140,7 @@ def main():
     args = parser.parse_args()
     try:
         result = search(args.sample.read_bytes(), args.kind,
-                        native_digest(args.libsodium), catalog())
+                        native_digest(args.libsodium), catalog(include_tc26=True))
         print(json.dumps(result, indent=2))
     except (Invalid, ValueError, OSError, AttributeError) as exc:
         parser.exit(1, f"Candidate search failed: {exc}\n")

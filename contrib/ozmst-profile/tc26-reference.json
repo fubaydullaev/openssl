@@ -1,0 +1,23 @@
+{
+  "sources": [
+    "https://www.rfc-editor.org/rfc/rfc7836#appendix-A.2",
+    "https://www.rfc-editor.org/rfc/rfc9215#appendix-C"
+  ],
+  "curves": {
+    "1.2.643.7.1.2.1.1.1": {
+      "name": "id-tc26-gost-3410-2012-256-paramSetA",
+      "p": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd97",
+      "a": "c2173f1513981673af4892c23035a27ce25e2013bf95aa33b22c656f277e7335",
+      "b": "295f9bae7428ed9ccc20e7c359a9d41a22fccd9108e17bf7ba9337a6f8ae9513",
+      "q": "400000000000000000000000000000000fd8cddfc87b6635c115af556c360c67",
+      "gx": "91e38443a5e82c0d880923425712b2bb658b9196932e02c78b2582fe742daa28",
+      "gy": "32879423ab1a0375895786c4bb46e9565fde0b5344766740af268adb32322e5c",
+      "h": 4
+    }
+  },
+  "aliases": {
+    "1.2.643.7.1.2.1.1.2": "1.2.643.2.2.35.1",
+    "1.2.643.7.1.2.1.1.3": "1.2.643.2.2.35.2",
+    "1.2.643.7.1.2.1.1.4": "1.2.643.2.2.35.3"
+  }
+}

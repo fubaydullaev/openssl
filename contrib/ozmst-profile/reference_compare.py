@@ -11,8 +11,16 @@ HERE = Path(__file__).resolve().parent
 CURVE_FIELDS = ("p", "a", "b", "q", "gx", "gy")
 
 
-def catalog():
-    return json.loads((HERE / "rfc4357-reference.json").read_text(encoding="utf8"))
+def catalog(include_tc26=False):
+    result = json.loads((HERE / "rfc4357-reference.json").read_text(encoding="utf8"))
+    if include_tc26:
+        extra = json.loads((HERE / "tc26-reference.json").read_text(encoding="utf8"))
+        result["curves"].update(extra["curves"])
+        for oid, source_oid in extra["aliases"].items():
+            curve = result["curves"][source_oid].copy()
+            curve["name"] = "id-tc26-gost-3410-2012-256-paramSet" + "BCD"[int(oid[-1]) - 2]
+            result["curves"][oid] = curve
+    return result
 
 
 def curve_tuple(curve):
@@ -31,14 +39,16 @@ def table_bytes(table):
 def compare(profile, references):
     """Return numerical matches under their original RFC OIDs only."""
     curve = curve_tuple(profile["curve"])
-    matches = {"curve": [oid for oid, value in references["curves"].items()
-                         if curve_tuple(value) == curve]}
+    curve_matches = [oid for oid, value in references["curves"].items()
+                     if curve_tuple(value) == curve]
+    matches = {"curve": [oid for oid in curve_matches if oid.startswith("1.2.643.2.2.")]}
     for field in ("hash", "cipher"):
         if field in profile:
             table = table_bytes(profile[field])
             matches[field] = [oid for oid, value in references[field].items()
                               if table_bytes(value) == table]
     return {"rfc4357_exact_matches": matches,
+            "tc26_exact_curve_matches": [oid for oid in curve_matches if oid.startswith("1.2.643.7.")],
             "ozmst_oid_assignment_verified": False}
 
 
@@ -111,7 +121,7 @@ def main():
     try:
         result = {}
         if args.profile:
-            result.update(compare(json.loads(args.profile.read_text(encoding="utf8")), catalog()))
+            result.update(compare(json.loads(args.profile.read_text(encoding="utf8")), catalog(include_tc26=True)))
         if args.sample:
             result["rfc4491_shape"] = reference_pki_shape(inspect(args.sample.read_bytes(), args.kind))
         print(json.dumps(result, indent=2))
