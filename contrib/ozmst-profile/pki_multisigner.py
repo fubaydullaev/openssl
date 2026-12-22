@@ -30,26 +30,113 @@ def issuer_crl_usage(cert):
     return True
 
 
+def extensions(node):
+    result = {}
+    for extension in children(node):
+        parts = children(extension)
+        require(len(parts) in (2, 3) and parts[-1][0] == 4, "Malformed CRL extension")
+        identifier = oid(parts[0])
+        require(identifier not in result, "Duplicate CRL extension")
+        critical = len(parts) == 3
+        require(not critical or parts[1][:2] == (1, b"\xff"), "Invalid critical flag")
+        result[identifier] = (critical, single(parts[-1][1]))
+    return result
+
+
+def crl_number(node):
+    require(node[0] == 2 and 1 <= len(node[1]) <= 20 and not node[1][0] & 128,
+            "Invalid CRL number")
+    require(len(node[1]) == 1 or node[1][0] != 0 or node[1][1] & 128,
+            "Non-minimal CRL number")
+    return int.from_bytes(node[1], "big")
+
+
 def parse_crl(data):
     outer = children(single(data))
-    require(len(outer)==3,"Malformed CertificateList")
+    require(len(outer) == 3, "Malformed CertificateList")
     fields = children(outer[0])
-    require(len(fields) in (5,6) and fields[0][:2]==(2,b"\1") and
-            fields[1][2]==outer[1][2] and fields[2][0]==48,
-            "Expected direct version-2 CRL with nextUpdate")
-    this_update,next_update=certificate_time(fields[3]),certificate_time(fields[4])
-    require(this_update<next_update,"Invalid CRL validity interval")
-    revoked={}
-    if len(fields)==6:
-        for entry in children(fields[5]):
-            items=children(entry)
-            require(len(items)==2,"Unsupported CRL entry extensions")
-            serial=positive_integer(items[0])
-            require(serial not in revoked,"Duplicate revoked serial")
-            revoked[serial]=certificate_time(items[1])
-    return {"issuer":fields[2][2],"signed":outer[0][2],"algorithm":algorithm(outer[1]),
-            "signature":bit_payload(outer[2]),"this_update":this_update,"next_update":next_update,
-            "revoked":revoked}
+    version = bool(fields and fields[0][0] == 2)
+    if version:
+        require(fields[0][:2] == (2, b"\1"), "Unsupported CRL version")
+        fields = fields[1:]
+    require(4 <= len(fields) <= 6 and fields[0][2] == outer[1][2] and fields[1][0] == 48,
+            "Expected complete CRL with nextUpdate")
+    this_update, next_update = certificate_time(fields[2]), certificate_time(fields[3])
+    require(this_update < next_update, "Invalid CRL validity interval")
+    revoked, reasons = {}, {}
+    optional = fields[4:]
+    if optional and optional[0][0] == 48:
+        for entry in children(optional.pop(0)):
+            items = children(entry)
+            require(len(items) in (2, 3), "Malformed revoked entry")
+            serial = positive_integer(items[0])
+            require(serial not in revoked, "Duplicate revoked serial")
+            revoked[serial] = certificate_time(items[1])
+            reason = 0
+            if len(items) == 3:
+                require(version, "Version 1 CRL cannot contain extensions")
+                entry_ext = extensions(items[2])
+                require(set(entry_ext) <= {"2.5.29.21", "2.5.29.24"}, "Unsupported CRL entry extension")
+                if "2.5.29.21" in entry_ext:
+                    critical, node = entry_ext["2.5.29.21"]
+                    require(not critical and node[0] == 10 and len(node[1]) == 1 and
+                            node[1][0] in (0,1,2,3,4,5,6,8,9,10), "Invalid CRL reason")
+                    reason = node[1][0]
+                if "2.5.29.24" in entry_ext:
+                    critical, node = entry_ext["2.5.29.24"]
+                    require(not critical and node[0] == 24, "Invalid invalidity date")
+                    certificate_time(node)
+            reasons[serial] = reason
+    ext = {}
+    if optional:
+        require(version and len(optional) == 1, "Unexpected CRL extensions")
+        wrapped = children(optional[0], 160)
+        require(len(wrapped) == 1, "Malformed CRL extensions wrapper")
+        ext = extensions(wrapped[0])
+    require(set(ext) <= {"2.5.29.20", "2.5.29.27", "2.5.29.35"},
+            "Unsupported CRL scope or extension")
+    number = base = aki = None
+    if "2.5.29.20" in ext:
+        critical, node = ext["2.5.29.20"]
+        require(not critical, "Unexpected critical CRL number")
+        number = crl_number(node)
+    if "2.5.29.27" in ext:
+        critical, node = ext["2.5.29.27"]
+        base = crl_number(node)
+        require(critical and number is not None and number > base, "Invalid delta CRL indicator")
+    if "2.5.29.35" in ext:
+        critical, node = ext["2.5.29.35"]
+        parts = children(node)
+        require(not critical and len(parts) == 1 and parts[0][0] == 128 and parts[0][1],
+                "Unsupported CRL authority key identifier")
+        aki = parts[0][1]
+    require(base is not None or 8 not in reasons.values(), "removeFromCRL requires a delta CRL")
+    return {"issuer": fields[1][2], "signed": outer[0][2], "algorithm": algorithm(outer[1]),
+            "signature": bit_payload(outer[2]), "this_update": this_update, "next_update": next_update,
+            "revoked": revoked, "reasons": reasons, "number": number, "base": base, "aki": aki}
+
+
+def merge_crls(complete, delta, at):
+    require(complete["base"] is None, "Expected complete CRL")
+    revoked = dict(complete["revoked"])
+    if delta is None:
+        return revoked
+    require(delta["base"] is not None and complete["number"] is not None and
+            delta["base"] <= complete["number"] < delta["number"] and
+            complete["issuer"] == delta["issuer"] and complete["aki"] is not None and
+            complete["aki"] == delta["aki"] and complete["this_update"] <= delta["this_update"],
+            "Incompatible base and delta CRLs")
+    for serial, when in delta["revoked"].items():
+        if when > at:
+            continue
+        if delta["reasons"][serial] == 8:
+            require(serial not in revoked or complete["reasons"][serial] == 6,
+                    "removeFromCRL cannot clear permanent revocation")
+            revoked.pop(serial, None)
+        else:
+            revoked[serial] = when
+    return revoked
+
 
 
 def verify_crl(data, issuer, profile, digest_function, at):
@@ -58,6 +145,18 @@ def verify_crl(data, issuer, profile, digest_function, at):
     require(info["issuer"]==cert["subject"] and info["this_update"]<=at<=info["next_update"],
             "CRL issuer or validity mismatch")
     require(issuer_crl_usage(issuer),"Issuer lacks cRLSign")
+    # The CRL signature binds the issuer key. If both identifiers are present,
+    # also enforce the certificate's subjectKeyIdentifier association.
+    if info["aki"] is not None:
+        fields = children(children(single(issuer))[0])
+        index = int(fields[0][0] == 160)
+        for field in fields[index+6:]:
+            if field[0] == 163:
+                ext = extensions(children(field, 163)[0])
+                if "2.5.29.14" in ext:
+                    critical, node = ext["2.5.29.14"]
+                    require(not critical and node[0] == 4 and node[1] == info["aki"],
+                            "CRL authority key identifier mismatch")
     matches_algorithm(info["algorithm"],profile["pki"]["signature"])
     signature=info["signature"]
     require(len(signature)==64,"Malformed CRL signature")
@@ -83,8 +182,11 @@ def check_revocation(chain, crls, profile, digest_function, at):
     for child,issuer in zip(chain,chain[1:]):
         name=certificate_fields(issuer)["subject"]
         matches=[crl for crl in crls if parse_crl(crl)["issuer"]==name]
-        require(len(matches)==1,"Missing or ambiguous direct issuer CRL")
-        revocations=verify_crl(matches[0],issuer,profile,digest_function,at)["revoked"]
+        infos=[verify_crl(c,issuer,profile,digest_function,at) for c in matches]
+        complete=[c for c in infos if c["base"] is None]
+        delta=[c for c in infos if c["base"] is not None]
+        require(len(complete)==1 and len(delta)<=1,"Missing or ambiguous direct issuer CRL")
+        revocations=merge_crls(complete[0],delta[0] if delta else None,at)
         serial=positive_integer(single(certificate_fields(child)["serial"]))
         require(serial not in revocations or revocations[serial]>at,"Certificate revoked")
 

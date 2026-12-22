@@ -390,3 +390,42 @@ token drivers and deployed CA/signing servers require separate validation.
 National curve, S-box and PKI production assignments remain unverified.
 Sources: https://www.rfc-editor.org/rfc/rfc5652 and
 https://www.rfc-editor.org/rfc/rfc5280.
+
+## Additional certificate-path policies and CRL formats
+
+The portable explicit-profile verifier processes complete version 1 and
+version 2 CRLs, numbered direct complete/delta pairs, reason codes,
+invalidity dates, and key identifiers. It validates both CRL signatures
+and validity intervals, requires matching delta/base issuer and authority
+key identifiers, rejects incompatible numbering, and processes
+removeFromCRL for certificate holds. Unsupported scopes and indirect
+CRLs fail closed in this portable verifier.
+
+    python -B contrib/ozmst-profile/test_crl_formats.py --digest path/to/libsodium.dll --signer path/to/ozmst286.dll
+
+The signed fixtures are generated with the published public synthetic
+keys and four explicit TC26 candidate curves. They cover version 1
+complete CRLs, delta revocation/removal, missing bases, mismatched
+authority identifiers, zero CRL number, corrupted signatures, permanent
+revocation and unsupported scopes.
+
+The Java application adapter uses BC's standard PKIX validator for
+explicit policy, policy mapping, anyPolicy inhibition, DNS name
+constraints, delegated CRL issuers, indirect and delta CRLs, and target
+constraints. The Java regression exercised 140 valid and 180 invalid
+cases. All registrations and numeric curve mappings are synthetic.
+The OpenSC dynamic fixture tests the vendor mechanism using a public
+scalar, with key discovery, non-exportability checks, signature-size
+queries, repeated initialization and independent EC verification.
+A physical token and deployed CA/signing-server tests remain pending.
+
+Recent research on O‘zMSt 286:2024 discusses candidate domain generation
+and verifiability of international curves. These publications and the
+Uzbek draft cryptographic-module requirements do not establish national
+production OID assignments or production S-box tables.
+
+References:
+- https://www.rfc-editor.org/rfc/rfc5280
+- https://spaceknowladge.com/index.php/JOISR/article/view/6421
+- https://spaceknowladge.com/index.php/JOISR/article/view/6420
+- https://project.tris.uz/doc-list/226
