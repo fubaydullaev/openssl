@@ -299,3 +299,64 @@ https://www.rfc-editor.org/rfc/rfc5280, and
 https://www.rfc-editor.org/rfc/rfc5652.
 Public searches of the national algorithm and parameter OIDs yielded
 no authoritative 2024 national curve, S-box or PKI profile assignment.
+
+## Extended CMS, key containers and constrained certificate paths
+
+The explicit-profile CMS verifier supports attached or detached id-data
+with one signer, direct signatures or DER signed attributes. It validates
+contentType and messageDigest, optional signingTime syntax, attribute
+uniqueness and canonical SET ordering, and signs/verifies the universal
+SET tag encoding as required by RFC 5652. The caller supplies detached
+content and the external signer certificate; missing or mismatched content
+and signer identity are rejected.
+
+The bounded leaf-first path checker verifies exact issuer names, validity
+intervals, pinned self-signed root, CA BasicConstraints and path length,
+KeyUsage keyCertSign if present, and each certificate signature. It requires
+a single explicit profile and rejects unsupported critical extensions.
+Revocation, full RFC 5280 name/policy constraints and application trust
+stores remain outside this prototype.
+
+The synthetic PrivateKeyInfo uses a caller-selected algorithm identifier
+and a wrapped 32-byte little-endian scalar. This is an explicitly chosen
+test encoding. PKCS8 encryption uses PBES2/PBKDF2-HMAC-SHA256 with AES-256-CBC
+and PKCS7 padding. PFX v3 contains one encrypted shrouded private-key bag,
+three public X.509 certificate bags, matching localKeyId and an RFC 7292
+SHA-256 password integrity MAC. The MAC is verified before key decryption
+and the decoded private scalar is checked against the leaf public key.
+No operational private keys are included; the fixture password and
+private scalars are deliberately public synthetic values.
+
+The shared fixture contains 180 signed objects (60 certificates, 120 CMS
+objects, 60 detached), 20 three-certificate chains, and 20 encrypted
+PKCS8/PFX sets. All five backend signature implementations verified 900
+extracted signatures and rejected 3600 invalid scalar inputs. The 52
+exact content/DER hashes passed both modes in all five backends (520
+comparisons). OpenSSL, Java/C#, and Botan reproduced 720 DER encodings.
+OpenSSL standard PKCS8/PFX APIs, Java/C# parsers with standard crypto,
+and the Botan and libsodium native AES adapters decrypted all 20 key
+sets. The actual MAC and association checks were exercised.
+
+    python -B contrib/ozmst-profile/test_extended_pki.py --digest path/to/libsodium.dll --aes path/to/libsodium.dll
+    python -B contrib/ozmst-profile/prepare_extended_pki.py export --output local-test-folder
+
+The Botan AES bridge is selected explicitly with --botan-bridge (and
+--runtime-dir if a Windows runtime DLL directory is required). The
+OpenSSL and BC key-container interop runners consume exported
+key-containers.vec. The digest runners take extended-hash.vec and the
+expected count 52; DER runners consume exported extended-der.vec.
+The prepare/assemble actions reproduce synthetic container creation
+with freshly generated salts and IVs. The published signatures and
+test cases record actual scoped backend exchanges.
+
+This is a constrained interoperability implementation with explicitly
+selected test mappings. It does not register national private-key
+encoding, certificate trust or production OID defaults. Multiple CMS
+signers, embedded signer-certificate/CRL sets, arbitrary content types,
+full certificate-path policy and actual hardware/application integration
+are still separate work.
+
+Sources: https://www.rfc-editor.org/rfc/rfc5652,
+https://www.rfc-editor.org/rfc/rfc5208,
+https://www.rfc-editor.org/rfc/rfc7292, and
+https://www.rfc-editor.org/rfc/rfc5280.

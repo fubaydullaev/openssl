@@ -1,8 +1,12 @@
 """Verify a narrow test-only PKI profile with explicit numerical parameters."""
+from datetime import datetime
 from profile_evidence import (Invalid, algorithm, bit_payload, children, inspect, oid,
                               point_add, point_mul, require, single)
 from reference_compare import curve_tuple, table_bytes
 
+CONTENT_TYPE = "1.2.840.113549.1.9.3"
+MESSAGE_DIGEST = "1.2.840.113549.1.9.4"
+SIGNING_TIME = "1.2.840.113549.1.9.5"
 DATA = "1.2.840.113549.1.7.1"
 SIGNED_DATA = "1.2.840.113549.1.7.2"
 
@@ -24,9 +28,10 @@ def matches_algorithm(observed, expected):
             "AlgorithmIdentifier differs from explicit test profile")
 
 
-def extract(data, kind, profile, issuer=None):
+def extract(data, kind, profile, issuer=None, detached_content=None, digest_function=None):
     """Extract signed DER/content, signature and signer SPKI; never establish trust."""
     require(len(data) <= 1024 * 1024, "Public specimen too large")
+    require(kind == "cms" or detached_content is None, "Detached data applies only to CMS")
     if kind == "csr":
         inspect(data, "csr")
         outer = children(single(data))
@@ -53,22 +58,60 @@ def extract(data, kind, profile, issuer=None):
         require(len(digests) == 1, "Exactly one digest algorithm required")
         matches_algorithm(algorithm(digests[0]), profile["pki"]["digest"])
         encapsulated = children(fields[2])
-        require(len(encapsulated) == 2 and oid(encapsulated[0]) == DATA,
-                "Expected attached id-data content")
-        content = children(encapsulated[1], 160)
-        require(len(content) == 1 and content[0][0] == 4, "Expected primitive OCTET STRING")
-        signed = content[0][1]
+        require(len(encapsulated) in (1, 2) and oid(encapsulated[0]) == DATA,
+                "Expected id-data content")
+        if len(encapsulated) == 2:
+            require(detached_content is None, "Unexpected detached content for attached CMS")
+            content = children(encapsulated[1], 160)
+            require(len(content) == 1 and content[0][0] == 4, "Expected primitive OCTET STRING")
+            signed = content[0][1]
+        else:
+            require(isinstance(detached_content, bytes), "Detached content is required")
+            signed = detached_content
         infos = children(fields[3], 49)
         require(len(infos) == 1, "Exactly one signer required")
         info = children(infos[0])
-        require(len(info) == 5 and info[0][:2] == (2, b"\1") and info[4][0] == 4,
-                "Expected direct signature without signed attributes")
+        require(len(info) in (5, 6) and info[0][:2] == (2, b"\1") and info[-1][0] == 4,
+                "Malformed SignerInfo")
+        if len(info) == 6:
+            require(info[3][0] == 160 and digest_function is not None,
+                    "Signed attributes require an explicit digest adapter")
+            attrs = children(info[3], 160)
+            require([x[2] for x in attrs] == sorted(x[2] for x in attrs),
+                    "Non-canonical signed attribute order")
+            values = {}
+            for attr in attrs:
+                fields = children(attr)
+                require(len(fields) == 2, "Malformed signed attribute")
+                identifier = oid(fields[0])
+                require(identifier not in values, "Duplicate signed attribute")
+                value = children(fields[1], 49)
+                require(len(value) == 1, "Expected one signed attribute value")
+                values[identifier] = value[0]
+            require(set(values) in ({CONTENT_TYPE, MESSAGE_DIGEST},
+                                    {CONTENT_TYPE, MESSAGE_DIGEST, SIGNING_TIME}),
+                    "Missing or unsupported signed attribute")
+            require(oid(values[CONTENT_TYPE]) == DATA, "Signed content type mismatch")
+            digest = digest_function(signed, table_bytes(profile["hash"]))
+            require(isinstance(digest, bytes) and len(digest) == 32 and
+                    values[MESSAGE_DIGEST][:2] == (4, digest), "Signed content digest mismatch")
+            if SIGNING_TIME in values:
+                time = values[SIGNING_TIME]
+                formats = {23:"%y%m%d%H%M%SZ",24:"%Y%m%d%H%M%SZ"}
+                require(time[0] in formats and len(time[1]) == (13 if time[0] == 23 else 15),
+                        "Invalid signing time")
+                try:
+                    datetime.strptime(time[1].decode("ascii"),formats[time[0]])
+                except (ValueError,UnicodeError) as exc:
+                    raise Invalid("Invalid signing time") from exc
+            # CMS signs the universal DER SET encoding, not its context tag.
+            signed = bytes([49]) + info[3][2][1:]
         sid = children(info[1])
         require(len(sid) == 2 and sid[0][2] == signer["issuer"] and sid[1][2] == signer["serial"],
                 "CMS issuer-and-serial differs from supplied signer")
         matches_algorithm(algorithm(info[2]), profile["pki"]["digest"])
         spki = signer["spki"]
-        sigalg, signature = algorithm(info[3]), info[4][1]
+        sigalg, signature = algorithm(info[-2]), info[-1][1]
     else:
         raise Invalid("Unsupported specimen type")
     matches_algorithm(sigalg, profile["pki"]["signature"])
@@ -91,8 +134,8 @@ def extract(data, kind, profile, issuer=None):
     return signed, (x, y), r, s
 
 
-def verify(data, kind, profile, digest_function, issuer=None):
-    signed, public, r, s = extract(data, kind, profile, issuer)
+def verify(data, kind, profile, digest_function, issuer=None, detached_content=None):
+    signed, public, r, s = extract(data, kind, profile, issuer, detached_content, digest_function)
     p, a, b, q, gx, gy, _ = curve_tuple(profile["curve"])
     x, y = public
     require(0 <= x < p and 0 <= y < p and (y*y-x*x*x-a*x-b) % p == 0 and
