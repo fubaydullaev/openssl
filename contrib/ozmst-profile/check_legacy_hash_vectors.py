@@ -34,5 +34,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--libsodium", type=Path, required=True)
+    parser.add_argument("--legacy-empty", action="store_true",
+                        help="Select the explicit two-trailer empty-input rule")
     args = parser.parse_args()
-    print(json.dumps(check(args.vectors, native_digest(args.libsodium), catalog()), indent=2))
+    print(json.dumps(check(args.vectors, native_digest(args.libsodium, False if args.legacy_empty else None), catalog()), indent=2))

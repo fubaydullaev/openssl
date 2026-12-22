@@ -108,17 +108,24 @@ def search(data, kind, digest_function, references):
             "certificate_trust_verified": False}
 
 
-def native_digest(library):
+def native_digest(library, empty_message_block=None):
     lib = ctypes.CDLL(str(library.resolve()))
-    function = lib.crypto_hash_ozmst285_alg2
+    require(empty_message_block is None or type(empty_message_block) is bool,
+            "Expected an explicit boolean empty-message policy")
+    function = (lib.crypto_hash_ozmst285_alg2 if empty_message_block is None
+                else lib.crypto_hash_ozmst285_alg2_ex)
     function.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
                          ctypes.c_void_p, ctypes.c_size_t]
+    if empty_message_block is not None:
+        function.argtypes.append(ctypes.c_int)
     function.restype = ctypes.c_int
 
     def digest(data, table):
         output = ctypes.create_string_buffer(32)
-        require(function(output, data, len(data), table, len(table)) == 0,
-                "Native explicit digest failed")
+        args = (output, data, len(data), table, len(table))
+        if empty_message_block is not None:
+            args += (int(empty_message_block),)
+        require(function(*args) == 0, "Native explicit digest failed")
         return output.raw
 
     return digest

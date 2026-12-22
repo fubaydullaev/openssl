@@ -166,3 +166,47 @@ verified candidate combination in a full-message native digest run:
 CryptoPro-A/XchA alias pair, CryptoPro digest table, wrapped little-endian
 x||y public key, raw big-endian s||r signature, little-endian digest integer.
 Only the RFC sample has an independently published GOST encoding.
+
+## Explicit legacy empty-message compatibility
+
+The five crypto implementations expose an explicit two-trailer empty-input
+choice. Existing explicit-table constructors/functions and test registrations
+retain the extra zero message block for an empty input; all other input
+lengths produce identical outputs under the two choices.
+
+- GOST OpenSSL provider: supply uint `ozmst-empty-block=0` with the explicit
+  digest initialization parameters, along with the caller's S-box.
+- Bouncy Castle Java: `new OZMST285Algorithm2Digest(sBox, false)`.
+- Bouncy Castle C#: `new OzMSt285Algorithm2Digest(sBox, false)`.
+- Botan: `OZMST285_Alg2_Explicit(sbox, false)` (internal explicit prototype).
+- libsodium: `crypto_hash_ozmst285_alg2_ex(..., 0)` or
+  `crypto_hash_ozmst285_alg2_final_ex(..., 0)`; the original API retains mode 1.
+
+The Java and C# choice is immutable per digest instance, copied when
+creating a copy and retained by reset. Botan new-object and copy operations
+preserve the mode. The EVP setting is copied with the context and may be
+selected during explicit initialization. The libsodium streaming mode is
+selected at finalization without changing the state structure.
+
+The public legacy E-IMZO vector comparison can now be run with the
+explicit native option:
+
+    python -B contrib/ozmst-profile/check_legacy_hash_vectors.py --vectors ozdst1106.json --libsodium path/to/libsodium.dll --legacy-empty
+
+The explicit CryptoPro table matches all eleven public legacy examples
+with mode 0. Mode 1 retains its earlier empty digest and matches ten.
+This interoperability choice does not bind the national 2024 hash OID;
+the caller must continue to supply an explicit table.
+
+Source: https://github.com/ulugbek-erkinov/imzokit/blob/8c9ede17ffa19aac0b3da774cab51ccef68a190a/spec/vectors/ozdst1106.json
+
+Additional production research (2026-12-22): Presidential resolution PQ-293,
+Appendix 2 topic 7, schedules research and implementation of asymmetric
+parameter-generation algorithms through 2028. The 2026 Xayitov/Isakov paper
+reports research curve construction under Ozmst 286 requirements. These
+materials contain no official association of specific national production
+curve OIDs with numerical parameters. The public legacy digest evidence
+also does not establish the 2024 S-box assignments.
+
+Sources: https://lex.uz/docs/-7067656 and
+https://spaceknowladge.com/index.php/JOISR/article/download/6420/6653/12013
