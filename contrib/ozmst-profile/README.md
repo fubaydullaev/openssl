@@ -429,3 +429,39 @@ References:
 - https://spaceknowladge.com/index.php/JOISR/article/view/6421
 - https://spaceknowladge.com/index.php/JOISR/article/view/6420
 - https://project.tris.uz/doc-list/226
+
+## Native PKIX interoperability with explicit synthetic OZmst profiles
+
+The test adapter verifies the original certificate/CRL signatures with
+the experimental OZmst provider and runs OpenSSL's standard X509_STORE
+path engine. On OpenSSL 3.6, automatic legacy key decoding is disabled.
+The harness explicitly decodes the public key and attaches it through
+the existing API, verifies both complete DER and TBS remain byte-identical,
+and registers the test-only ASN.1 signature methods within the process.
+It never suppresses path validation errors. The optional Botan build
+uses Botan's explicit digest and signature primitives with the same
+OpenSSL path engine, without loading the OZmst provider.
+
+    g++ -std=c++20 -Wno-deprecated-declarations openssl_policy.cpp -lcrypto -o openssl-policy.exe
+    ./openssl-policy.exe /path/to/provider-module-directory multi-cases.vec policy-cases.vec
+
+For the Botan cryptographic backend, compile with
+-DOZMST_BOTAN_BACKEND, Botan's public/internal include paths and its
+OZmst-enabled static library as well as libcrypto. On Windows, link
+ws2_32, bcrypt, crypt32, advapi32 and userenv if required by the Botan
+build. Pass unused as the first runtime argument in this mode.
+
+The regenerated Java corpus has 280 actual policy cases with signed
+Freshest CRL distribution information on the complete CA CRL. Both
+native backends accepted 120 and rejected 160, including delta and
+delegated indirect revocation. Each also accepted 20 target usage
+checks and rejected 80 wrong usage, wrong trust, certificate tamper
+and CRL tamper cases. OpenSSL requires the signed Freshest CRL
+advertisement before selecting a delta CRL. The earlier Java/C# corpus
+without that extension is retained in Git history. No network CRL
+retrieval is needed; all CRLs are supplied locally.
+
+The optional Botan mode uses OpenSSL's path policy and revocation
+engine. Botan's own PKIX implementation has separate limitations
+around delegated CRLs and certificate policy processing. Neither
+test profile mapping establishes a national production default.
