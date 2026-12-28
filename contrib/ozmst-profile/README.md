@@ -500,3 +500,42 @@ The test uses OpenSSL's extended CRL support with a single trust
 anchor. The default OZmSt provider backend and the optional Botan
 signature backend both passed. The expected negatives distinguish a
 CRL path error from an invalid CRL signature and a revoked leaf.
+
+### Revocation of a replacement CRL signer
+
+Run from contrib/ozmst-profile with the explicit test build described
+above. The linked-lists.vec rows contain only synthetic public test data.
+Each of 20 rows holds three DER certificates followed by 34 DER CRLs in
+hex. Fields 0, 1 and 2 are the pinned CA, a same-name CA link signed by
+that anchor, and the previous leaf. Indices 3 through 36 are the lists
+referenced in the runner. The positive inputs include Freshest CRL on
+the link and leaf. The .invalid distribution point is never contacted.
+The validation time is 2026-12-22 00:00 UTC. All keys and parameter
+associations are disposable test values.
+
+The 38 cases per row distinguish target revocation from loss of the
+signer's authority. They include complete and delta revocation of the
+link by its original issuer, complementary reason masks, partial
+coverage, a wrong signing key, incompatible releases, valid hold
+removal, and stale-list fallback. Only the original root is trusted.
+An intact leaf signature does not establish the CRL signer's status.
+
+
+    ./openssl-policy.exe /path/to/provider-module-directory multi-cases.vec --linked-lists linked-lists.vec
+
+The runner calls X509_verify_cert separately for the CA link and the
+previous leaf. A target-only check can accept a valid leaf signature
+when the CRL signing certificate has been revoked. Each key identifier
+group receives its own store with extended CRL and delta support enabled.
+The test runner pairs the single complete list per issuer-key and IDP
+scope in these fixtures, rejects unpaired deltas and requires a prior
+hold for removeFromCRL. It checks the failing target for revocation.
+These additional rules are local to the explicit-profile test runner.
+Applications using a provider alone must configure their own path and
+revocation checks.
+
+The OpenSSL provider and the optional Botan cryptographic backend each
+passed 760 cases. The signed record is shared with the Botan fork. To
+regenerate it, run the Botan profile's prepare_botan_delta.py with
+--rollover and the synthetic digest and signature test libraries. The
+format is a fixed test inventory with one base per key and scope.

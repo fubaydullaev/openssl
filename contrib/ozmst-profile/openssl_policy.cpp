@@ -327,9 +327,167 @@ static int rotation(const std::string& file) {
     return 0;
 }
 
+// A native target-only check does not query the untrusted link as a target.
+// Validate both certificates under the original anchor. Keep lists from
+// different signing keys separate even when both CA names are identical.
+static int linked_lists(const std::string& file) {
+    std::ifstream input(file);
+    std::string line;
+    size_t profiles=0;
+    while(std::getline(input,line)){
+        auto fields=split(line);
+        check(fields.size()==37,"Expected three certificates and 34 CRLs");
+        std::vector<Ptr<X509,X509_free>> certs;
+        std::vector<Ptr<X509_CRL,X509_CRL_free>> lists;
+        for(size_t i=0;i<3;++i) certs.emplace_back(certificate(fields[i]),X509_free);
+        for(size_t i=3;i<37;++i) lists.emplace_back(crl(fields[i]),X509_CRL_free);
+        struct tm instant{};
+        check(ASN1_TIME_to_tm(X509_CRL_get0_lastUpdate(lists[0].get()),&instant)==1,"Invalid evidence time");
+        auto when=std::chrono::sys_days(std::chrono::year(instant.tm_year+1900)/unsigned(instant.tm_mon+1)/unsigned(instant.tm_mday))
+            +std::chrono::hours(instant.tm_hour)+std::chrono::minutes(instant.tm_min)+std::chrono::seconds(instant.tm_sec);
+        auto validate_case=[&](int target,const std::vector<int>& supplied,bool linked){
+            Ptr<X509_STORE,X509_STORE_free> store(X509_STORE_new(),X509_STORE_free);
+            Ptr<STACK_OF(X509),free_stack> untrusted(sk_X509_new_null(),free_stack);
+            check(store&&untrusted&&X509_STORE_add_cert(store.get(),certs[0].get())==1,"Set rotation anchor");
+            if(linked) check(sk_X509_push(untrusted.get(),certs[1].get())>0,"Add rollover certificate");
+            for(auto list:supplied) check(X509_STORE_add_crl(store.get(),lists[list-3].get())==1,"Supply CRL");
+            Ptr<X509_STORE_CTX,X509_STORE_CTX_free> ctx(X509_STORE_CTX_new(),X509_STORE_CTX_free);
+            check(ctx&&X509_STORE_CTX_init(ctx.get(),store.get(),certs[target].get(),untrusted.get())==1,"Initialize rotation path");
+            X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
+            X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
+            X509_VERIFY_PARAM_set_auth_level(param,1);
+            check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT|X509_V_FLAG_USE_DELTAS)==1,"Enable CRL checks");
+            const int ok=X509_verify_cert(ctx.get());
+            const int error=X509_STORE_CTX_get_error(ctx.get());
+            check(ok>=0 && ((ok==1)==(error==X509_V_OK)),"Internal PKIX error");
+            ERR_clear_error();
+            return error;
+        };
+        auto extension=[](X509_CRL* list,int nid) {
+            const int index=X509_CRL_get_ext_by_NID(list,nid,-1);
+            if(index<0) return Bytes{};
+            const ASN1_OCTET_STRING* value=X509_EXTENSION_get_data(X509_CRL_get_ext(list,index));
+            const unsigned char* start=ASN1_STRING_get0_data(value);
+            check(start&&ASN1_STRING_length(value)>0,"Empty CRL scope identifier");
+            return Bytes(start,start+ASN1_STRING_length(value));
+        };
+        auto reason=[](X509_CRL* list,X509* target) {
+            X509_REVOKED* entry=nullptr;
+            if(!X509_CRL_get0_by_cert(list,&entry,target)) return -1L;
+            Ptr<ASN1_ENUMERATED,ASN1_ENUMERATED_free> value(
+                static_cast<ASN1_ENUMERATED*>(X509_REVOKED_get_ext_d2i(entry,NID_crl_reason,nullptr,nullptr)),ASN1_ENUMERATED_free);
+            check(bool(value),"Missing fixture revocation reason");
+            return ASN1_ENUMERATED_get(value.get());
+        };
+        auto check_pair=[&](const char* label,std::initializer_list<int> supplied,int expected,bool linked=true,int failed=0) {
+            std::map<Bytes,std::vector<int>> groups;
+            for(int index:supplied){
+                auto aki=extension(lists.at(index-3).get(),NID_authority_key_identifier);
+                check(!aki.empty(),"Missing test authority identifier");
+                groups[aki].push_back(index);
+            }
+            int outcome=X509_V_OK;
+            int failed_target=0;
+            for(const auto& group:groups){
+                const auto& ids=group.second;
+                // The generated inventory supplies a single base per IDP
+                // in a key group. OpenSSL handles CRL numbers and signatures.
+                std::vector<int> bound;
+                std::vector<std::pair<X509_CRL*,X509_CRL*>> pairs;
+                bool missing_base=false;
+                for(int idx:ids){
+                    auto* list=lists.at(idx-3).get();
+                    if(X509_CRL_get_ext_by_NID(list,NID_delta_crl,-1)<0){
+                        bound.push_back(idx);
+                        continue;
+                    }
+                    X509_CRL* matched=nullptr;
+                    for(int candidate:ids){
+                        auto* base=lists.at(candidate-3).get();
+                        if(X509_CRL_get_ext_by_NID(base,NID_delta_crl,-1)>=0 ||
+                           extension(base,NID_issuing_distribution_point)!=extension(list,NID_issuing_distribution_point)) continue;
+                        check(matched==nullptr,"Ambiguous base in synthetic profile");
+                        matched=base;
+                    }
+                    if(matched){
+                        pairs.emplace_back(matched,list);
+                        bound.push_back(idx);
+                    }else{
+                        missing_base=true;
+                    }
+                }
+                for(int target:{1,2}){
+                    if(!linked && target==1) continue;
+                    int status=validate_case(target,bound,linked);
+                    if(status==X509_V_OK && missing_base) status=X509_V_ERR_UNABLE_TO_GET_CRL;
+                    // In this bounded profile a permanent revocation is
+                    // never cleared by the delta's removeFromCRL entry.
+                    for(const auto& [base,delta]:pairs){
+                        if(status==X509_V_OK && reason(delta,certs[target].get())==CRL_REASON_REMOVE_FROM_CRL &&
+                           reason(base,certs[target].get())!=CRL_REASON_CERTIFICATE_HOLD) {
+                            status=X509_V_ERR_INVALID_EXTENSION;
+                        }
+                    }
+                    if(status!=X509_V_OK && (outcome==X509_V_OK || status==X509_V_ERR_CERT_REVOKED)) {
+                        outcome=status;
+                        failed_target=target;
+                    }
+                }
+            }
+            if(outcome!=expected || (failed!=0 && failed_target!=failed)){
+                throw std::runtime_error(std::string(label)+": "+X509_verify_cert_error_string(outcome)+
+                                         " at target "+std::to_string(failed_target));
+            }
+        };
+        check_pair("Original issuer", {18}, X509_V_OK, false);
+        check_pair("Missing rollover certificate", {3}, X509_V_ERR_UNABLE_TO_GET_CRL, false);
+        check_pair("Replacement complete list", {3}, X509_V_OK);
+        check_pair("Replacement delta revocation", {3,4}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Replacement delta revokes signer", {3,5}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Complete list revokes signer", {6}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Replacement hold release", {7,8}, X509_V_OK);
+        check_pair("Replacement hold", {7}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Wrong signing key", {3,16}, X509_V_ERR_CRL_SIGNATURE_FAILURE);
+        check_pair("Old-key delta cannot clear hold", {7,17}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Complementary replacement lists", {9,10}, X509_V_OK);
+        check_pair("Incomplete reasons", {9}, X509_V_ERR_UNABLE_TO_GET_CRL);
+        check_pair("Partitioned leaf revocation", {11,10}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Partitioned signer revocation", {12,10}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Partitioned delta leaf", {9,10,14}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Partitioned delta signer", {9,10,15}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("No stale fallback for revoked link", {18,6}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("No stale fallback for delta-revoked link", {18,3,5}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Older complete list plus new delta", {18,3,4}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Other partition delta", {9,10,13}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Original CA revokes signer", {3,19}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Original delta revokes signer", {3,18,20}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("User-only scope lacks signer coverage", {21}, X509_V_ERR_DIFFERENT_CRL_SCOPE);
+        check_pair("CA-only scope excludes leaf", {22}, X509_V_ERR_DIFFERENT_CRL_SCOPE);
+        check_pair("Wrong key release", {7,23}, X509_V_ERR_CRL_SIGNATURE_FAILURE);
+        check_pair("Other partition cannot clear hold", {7,24}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Wrong authority cannot release hold", {7,25}, X509_V_ERR_CERT_REVOKED,true,2);
+        check_pair("Permanent revocation cannot be removed", {6,26}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Partitioned delta alone", {9,27}, X509_V_ERR_UNABLE_TO_GET_CRL);
+        check_pair("Earlier original signer revocation", {3,28}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Permanent leaf revocation cannot be cleared", {29,26}, X509_V_ERR_INVALID_EXTENSION);
+        check_pair("Partitioned hold release", {9,31,30}, X509_V_OK);
+        check_pair("Cross-key partitioned hold release", {9,31,32}, X509_V_ERR_CRL_SIGNATURE_FAILURE);
+        check_pair("Second partition signer on hold", {9,10,34}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Complete signer hold", {35}, X509_V_ERR_CERT_REVOKED,true,1);
+        check_pair("Signer hold release", {35,36}, X509_V_OK);
+        check_pair("Original list cannot mask failed delta", {18,3,16}, X509_V_ERR_CRL_SIGNATURE_FAILURE);
+        check_pair("Second partition CA revocation", {9,10,33}, X509_V_ERR_CERT_REVOKED,true,1);
+        ++profiles;
+    }
+    check(profiles==20,"Expected 20 explicit rollover profiles");
+    std::cout<<profiles<<" profiles passed 38 OpenSSL dual-target rollover checks each\n";
+    return 0;
+}
+
+
 int main(int argc,char** argv){
     try{
-        check(argc==4 || (argc==5 && std::string(argv[3])=="--rotation"),"Usage: module-dir multi-cases.vec policy-cases.vec");
+        check(argc==4 || (argc==5 && (std::string(argv[3])=="--rotation" || std::string(argv[3])=="--linked-lists")),"Usage: module-dir multi-cases.vec (policy-cases.vec | --rotation rotation.vec | --linked-lists linked-lists.vec)");
         std::ifstream domains_file(argv[2]);std::string line;
         while(std::getline(domains_file,line)){auto f=split(line);check(f.size()==13,"Invalid curve record");int i=std::stoi(f[0]);if(i%9==0)domains.at(i/9)=f;}
         for(const auto& f:domains)check(f.size()==13,"Missing curve");
@@ -342,6 +500,7 @@ int main(int argc,char** argv){
         check(def&&prov,"Load providers");
 #endif
         register_test_profile();
+        if(argc==5 && std::string(argv[3])=="--linked-lists") return linked_lists(argv[4]);
         if(argc==5) return rotation(argv[4]);
         std::ifstream input(argv[3]);check(bool(input),"Open policy corpus");
         int good=0,bad=0,mismatches=0,extra_good=0,extra_bad=0;std::map<std::string,int> mismatched;
