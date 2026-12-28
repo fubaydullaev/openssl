@@ -465,3 +465,38 @@ The optional Botan mode uses OpenSSL's path policy and revocation
 engine. Botan's own PKIX implementation has separate limitations
 around delegated CRLs and certificate policy processing. Neither
 test profile mapping establishes a national production default.
+
+### Same-name CA rollover with EJBCA complete CRLs
+
+The bundled rotation.vec contains seven public synthetic certificates
+and four signed DER CRLs in hex. Two independent software CA deployments
+used the same subject DN. The link certificate binds the replacement
+key to the old CA. Only the selected root is trusted in each check.
+The test uses the final list's thisUpdate for reproducibility. Each
+snapshot is evaluated individually, so acceptance with a historical CRL
+does not establish freshness for a live deployment.
+
+The ten controls check the original, current and unrelated paths,
+a missing link, acceptance before revocation, rejection after revocation,
+an unrelated same-name signer, and altered signatures on the link and
+CRL. The foreign list must validate for its own leaf. The validator checks
+specific status codes, including certificate revocation.
+
+To recreate the input, use the two isolated EJBCA software-token
+deployments described in the EJBCA fork's VerifyRotationRevocation
+example. The linked directory contains old.pem, new.pem, link.der,
+PreviousLeaf.pem, CurrentLeaf.pem, initial.crl, before.crl and after.crl.
+The independent directory supplies new.pem, CurrentLeaf.pem and before.crl.
+Use public synthetic evidence only and review any regenerated file before
+sharing it. The synthetic OID assignments do not imply national approval.
+
+    python rotation_evidence.py LINKED_DIRECTORY UNRELATED_DIRECTORY > regenerated.vec
+
+
+    g++ -std=c++20 -Wno-deprecated-declarations openssl_policy.cpp -lcrypto -o openssl-policy.exe
+    ./openssl-policy.exe /path/to/provider-module-directory multi-cases.vec --rotation rotation.vec
+
+The test uses OpenSSL's extended CRL support with a single trust
+anchor. The default OZmSt provider backend and the optional Botan
+signature backend both passed. The expected negatives distinguish a
+CRL path error from an invalid CRL signature and a revoked leaf.

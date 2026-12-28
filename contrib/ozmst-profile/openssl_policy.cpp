@@ -18,6 +18,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -272,9 +273,63 @@ static bool validate(const Row& f,std::string& reason,int purpose=0){
     reason=X509_verify_cert_error_string(X509_STORE_CTX_get_error(ctx.get()));
     ERR_clear_error();return result;
 }
+// Evidence order: original, replacement, link, previous and current leaves,
+// independent CA and leaf, then initial, pre/post-revocation and foreign CRLs.
+// Only the selected anchor is trusted. Other certificates are untrusted inputs.
+static int rotation(const std::string& file) {
+    std::ifstream input(file);
+    std::string line;
+    check(bool(std::getline(input,line)),"Read rotation evidence");
+    auto fields=split(line);
+    check(fields.size()==11,"Expected seven certificates and four complete CRLs");
+    std::vector<Ptr<X509,X509_free>> certs;
+    std::vector<Ptr<X509_CRL,X509_CRL_free>> lists;
+    for(size_t i=0;i<7;++i) certs.emplace_back(certificate(fields[i]),X509_free);
+    for(size_t i=7;i<11;++i) lists.emplace_back(crl(fields[i]),X509_CRL_free);
+    check(X509_NAME_cmp(X509_get_subject_name(certs[0].get()),X509_get_subject_name(certs[5].get()))==0 &&
+          X509_cmp(certs[0].get(),certs[5].get())!=0 && X509_cmp(certs[1].get(),certs[5].get())!=0,
+          "Expected a distinct same-name CA");
+    struct tm instant{};
+    check(ASN1_TIME_to_tm(X509_CRL_get0_lastUpdate(lists[2].get()),&instant)==1,"Invalid evidence time");
+    auto when=std::chrono::sys_days(std::chrono::year(instant.tm_year+1900)/unsigned(instant.tm_mon+1)/unsigned(instant.tm_mday))
+        +std::chrono::hours(instant.tm_hour)+std::chrono::minutes(instant.tm_min)+std::chrono::seconds(instant.tm_sec);
+    auto flip=[](std::string der){der.back()=der.back()=='0'?'1':'0';return der;};
+    certs.emplace_back(certificate(flip(fields[2])),X509_free);
+    lists.emplace_back(crl(flip(fields[8])),X509_CRL_free);
+    auto validate_case=[&](const char* label,int anchor,int leaf,int list,std::initializer_list<int> candidates, int expected){
+        Ptr<X509_STORE,X509_STORE_free> store(X509_STORE_new(),X509_STORE_free);
+        Ptr<STACK_OF(X509),free_stack> untrusted(sk_X509_new_null(),free_stack);
+        check(store&&untrusted&&X509_STORE_add_cert(store.get(),certs[anchor].get())==1,"Set rotation anchor");
+        for(int index:candidates) check(sk_X509_push(untrusted.get(),certs[index].get())>0,"Add rollover certificate");
+        check(X509_STORE_add_crl(store.get(),lists[list].get())==1,"Supply CRL");
+        Ptr<X509_STORE_CTX,X509_STORE_CTX_free> ctx(X509_STORE_CTX_new(),X509_STORE_CTX_free);
+        check(ctx&&X509_STORE_CTX_init(ctx.get(),store.get(),certs[leaf].get(),untrusted.get())==1,"Initialize rotation path");
+        X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
+        X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
+        X509_VERIFY_PARAM_set_auth_level(param,1);
+        check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT)==1,"Enable CRL checks");
+        const int ok=X509_verify_cert(ctx.get());
+        const int error=X509_STORE_CTX_get_error(ctx.get());
+        std::cout<<label<<": "<<ok<<" "<<error<<" "<<X509_verify_cert_error_string(error)<<"\n";
+        check(ok>=0 && ok==(expected==X509_V_OK ? 1 : 0) && error==expected,"Unexpected OpenSSL rollover result");
+        ERR_clear_error();
+    };
+    validate_case("initial",0,3,0,{},X509_V_OK);
+    validate_case("current",1,4,1,{},X509_V_OK);
+    validate_case("current after",1,4,2,{},X509_V_OK);
+    validate_case("other",5,6,3,{},X509_V_OK);
+    validate_case("no link",0,3,1,{1},X509_V_ERR_CRL_PATH_VALIDATION_ERROR);
+    validate_case("linked",0,3,1,{2},X509_V_OK);
+    validate_case("revoked",0,3,2,{2},X509_V_ERR_CERT_REVOKED);
+    validate_case("foreign",0,3,3,{2,5},X509_V_ERR_CRL_PATH_VALIDATION_ERROR);
+    validate_case("broken link",0,3,1,{7},X509_V_ERR_CRL_PATH_VALIDATION_ERROR);
+    validate_case("broken CRL",0,3,4,{2},X509_V_ERR_CRL_SIGNATURE_FAILURE);
+    return 0;
+}
+
 int main(int argc,char** argv){
     try{
-        check(argc==4,"Usage: module-dir multi-cases.vec policy-cases.vec");
+        check(argc==4 || (argc==5 && std::string(argv[3])=="--rotation"),"Usage: module-dir multi-cases.vec policy-cases.vec");
         std::ifstream domains_file(argv[2]);std::string line;
         while(std::getline(domains_file,line)){auto f=split(line);check(f.size()==13,"Invalid curve record");int i=std::stoi(f[0]);if(i%9==0)domains.at(i/9)=f;}
         for(const auto& f:domains)check(f.size()==13,"Missing curve");
@@ -287,6 +342,7 @@ int main(int argc,char** argv){
         check(def&&prov,"Load providers");
 #endif
         register_test_profile();
+        if(argc==5) return rotation(argv[4]);
         std::ifstream input(argv[3]);check(bool(input),"Open policy corpus");
         int good=0,bad=0,mismatches=0,extra_good=0,extra_bad=0;std::map<std::string,int> mismatched;
         while(std::getline(input,line)){
