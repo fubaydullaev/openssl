@@ -549,3 +549,11 @@ distribution points, reason coverage and delta lists. Pass multi-cases.vec --nam
 
 The fixtures use public test keys and reserved names. They establish no
 production parameter assignments or hardware compatibility.
+
+Run openssl-policy.exe MODULE_DIR multi-cases.vec --issuer-controls issuer-controls.vec
+for 240 checks of issuer transitions and serial reuse. The offline named
+runner checks signed entry order before lookup, requires a critical issuer
+marker with one directoryName per transition, and rejects duplicate issuer
+and serial pairs. Each profile has eight invalid lists, two valid paths and
+two revocations. The additional checks are local to the test runner. Other
+applications using the provider need their own path validation policy.

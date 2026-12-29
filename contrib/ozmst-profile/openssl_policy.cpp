@@ -485,22 +485,74 @@ static int linked_lists(const std::string& file) {
 }
 
 
-static int named_rollover(const std::string& file) {
+// Inspect the signed entry order before any lookup can sort the list by serial.
+// This offline profile requires one directoryName per issuer transition.
+static bool valid_entry_issuers(X509_CRL* list) {
+    auto* entries = X509_CRL_get_REVOKED(list);
+    const X509_NAME* issuer = X509_CRL_get_issuer(list);
+    Ptr<ISSUING_DIST_POINT,ISSUING_DIST_POINT_free> scope(
+        static_cast<ISSUING_DIST_POINT*>(X509_CRL_get_ext_d2i(list,NID_issuing_distribution_point,nullptr,nullptr)),
+        ISSUING_DIST_POINT_free);
+    std::vector<Ptr<GENERAL_NAMES,GENERAL_NAMES_free>> issuers;
+    std::map<Bytes, std::vector<const X509_NAME*>> seen;
+    for(int i = 0; i < sk_X509_REVOKED_num(entries); ++i) {
+        auto* entry = sk_X509_REVOKED_value(entries, i);
+        for(int j = 0; j < X509_REVOKED_get_ext_count(entry); ++j) {
+            auto* ext = X509_REVOKED_get_ext(entry, j);
+            if(X509_EXTENSION_get_critical(ext) && OBJ_obj2nid(X509_EXTENSION_get_object(ext)) != NID_certificate_issuer)
+                return false;
+        }
+        int critical = -1;
+        Ptr<GENERAL_NAMES,GENERAL_NAMES_free> names(
+            static_cast<GENERAL_NAMES*>(X509_REVOKED_get_ext_d2i(entry,NID_certificate_issuer,&critical,nullptr)),
+            GENERAL_NAMES_free);
+        if(critical != -1 || X509_REVOKED_get_ext_by_NID(entry,NID_certificate_issuer,-1) >= 0) {
+            if(!scope || !scope->indirectCRL || critical != 1 || !names) return false;
+            X509_NAME* current = nullptr;
+            for(int n = 0; n < sk_GENERAL_NAME_num(names.get()); ++n) {
+                auto* name = sk_GENERAL_NAME_value(names.get(), n);
+                if(name->type == GEN_DIRNAME) {
+                    if(current) return false;
+                    current = name->d.directoryName;
+                }
+            }
+            if(!current || X509_NAME_entry_count(current) == 0) return false;
+            issuer = current;
+            issuers.push_back(std::move(names));
+        }
+        const auto* serial = X509_REVOKED_get0_serialNumber(entry);
+        const auto* data = ASN1_STRING_get0_data(serial);
+        auto& prior = seen[Bytes(data, data + ASN1_STRING_length(serial))];
+        for(auto* other : prior) {
+            if(X509_NAME_cmp(other, issuer) == 0) return false;
+        }
+        prior.push_back(issuer);
+    }
+    return true;
+}
+
+static int named_rollover(const std::string& file, bool controls) {
     std::ifstream input(file);
     std::string line;
     size_t profiles=0,checks=0;
     while(std::getline(input,line)){
         auto fields=split(line);
-        check(fields.size()==40,"Expected seven certificates and 33 CRLs");
+        check(fields.size()==(controls ? 21 : 40),"Invalid named inventory");
         std::vector<Ptr<X509,X509_free>> certs;
         std::vector<Ptr<X509_CRL,X509_CRL_free>> lists;
         for(size_t i=0;i<7;++i) certs.emplace_back(certificate(fields[i]),X509_free);
-        for(size_t i=7;i<40;++i) lists.emplace_back(crl(fields[i]),X509_CRL_free);
+        for(size_t i=7;i<fields.size();++i) lists.emplace_back(crl(fields[i]),X509_CRL_free);
         struct tm instant{};
         check(ASN1_TIME_to_tm(X509_CRL_get0_lastUpdate(lists[0].get()),&instant)==1,"Invalid evidence time");
         auto when=std::chrono::sys_days(std::chrono::year(instant.tm_year+1900)/unsigned(instant.tm_mon+1)/unsigned(instant.tm_mday))
             +std::chrono::hours(instant.tm_hour)+std::chrono::minutes(instant.tm_min)+std::chrono::seconds(instant.tm_sec);
-        auto validate_case=[&](int target,std::initializer_list<int> supplied,std::initializer_list<int> candidates){
+        // Validate every supplied list before OpenSSL can reorder its entries.
+        std::vector<bool> well_formed;
+        for(const auto& list : lists) well_formed.push_back(valid_entry_issuers(list.get()));
+        auto validate_case=[&](int target,std::initializer_list<int> supplied,std::initializer_list<int> candidates)->int{
+            for(int index : supplied) {
+                if(!well_formed.at(index-7)) return X509_V_ERR_INVALID_EXTENSION;
+            }
             Ptr<X509_STORE,X509_STORE_free> store(X509_STORE_new(),X509_STORE_free);
             Ptr<STACK_OF(X509),free_stack> untrusted(sk_X509_new_null(),free_stack);
             check(store&&untrusted&&X509_STORE_add_cert(store.get(),certs[0].get())==1,"Set rotation anchor");
@@ -546,6 +598,20 @@ static int named_rollover(const std::string& file) {
             }
             ++checks;
         };
+        if(controls){
+            for(int i=9;i<=20;++i){
+                const auto supplied=i==20 ? std::initializer_list<int>{7,8,19,20} : std::initializer_list<int>{7,8,i};
+                for(int signer:{1,4}) check(validate_case(signer,{7,8},{1,4})==X509_V_OK,"Invalid supporting signer");
+                const int result=validate_case(3,supplied,{1,4});
+                const bool malformed = i <= 13 || i == 15 || i == 16 || i == 20;
+                const int expected = (i == 14 || i == 18) ? X509_V_ERR_CERT_REVOKED : X509_V_OK;
+                if(malformed) check(result == X509_V_ERR_INVALID_EXTENSION, "Malformed indirect CRL accepted");
+                if(!malformed) check(result == expected, "Incorrect indirect issuer result");
+                ++checks;
+            }
+            ++profiles;
+            continue;
+        }
         expect("Named complete", 2, {1}, {7,11}, X509_V_OK, 2);
         expect("Named complete revoked", 2, {1}, {7,12}, X509_V_ERR_CERT_REVOKED, 2);
         expect("Named delta revoked", 2, {1}, {7,11,13}, X509_V_ERR_CERT_REVOKED, 2);
@@ -589,14 +655,14 @@ static int named_rollover(const std::string& file) {
         expect("Other replacement endpoint delta", 2, {1}, {7,11,39}, X509_V_OK, 2);
         ++profiles;
     }
-    check(profiles==20 && checks==820,"Unexpected scoped signer test inventory");
+    check(profiles==20 && checks==(controls ? 240 : 820),"Unexpected scoped signer test inventory");
     std::cout<<checks<<" OpenSSL named rollover checks passed\n";
     return 0;
 }
 
 int main(int argc,char** argv){
     try{
-        check(argc==4 || (argc==5 && (std::string(argv[3])=="--rotation" || std::string(argv[3])=="--linked-lists" || std::string(argv[3])=="--named-rollover")),"Usage: module-dir multi-cases.vec (policy-cases.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec)");
+        check(argc==4 || (argc==5 && (std::string(argv[3])=="--rotation" || std::string(argv[3])=="--linked-lists" || std::string(argv[3])=="--named-rollover" || std::string(argv[3])=="--issuer-controls")),"Usage: module-dir multi-cases.vec (policy-cases.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec | --issuer-controls issuer-controls.vec)");
         std::ifstream domains_file(argv[2]);std::string line;
         while(std::getline(domains_file,line)){auto f=split(line);check(f.size()==13,"Invalid curve record");int i=std::stoi(f[0]);if(i%9==0)domains.at(i/9)=f;}
         for(const auto& f:domains)check(f.size()==13,"Missing curve");
@@ -609,7 +675,7 @@ int main(int argc,char** argv){
         check(def&&prov,"Load providers");
 #endif
         register_test_profile();
-        if(argc==5 && std::string(argv[3])=="--named-rollover") return named_rollover(argv[4]);
+        if(argc==5 && (std::string(argv[3])=="--named-rollover" || std::string(argv[3])=="--issuer-controls")) return named_rollover(argv[4],std::string(argv[3])=="--issuer-controls");
         if(argc==5 && std::string(argv[3])=="--linked-lists") return linked_lists(argv[4]);
         if(argc==5) return rotation(argv[4]);
         std::ifstream input(argv[3]);check(bool(input),"Open policy corpus");
