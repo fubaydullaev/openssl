@@ -539,3 +539,13 @@ passed 760 cases. The signed record is shared with the Botan fork. To
 regenerate it, run the Botan profile's prepare_botan_delta.py with
 --rollover and the synthetic digest and signature test libraries. The
 format is a fixed test inventory with one base per key and scope.
+
+## Named CRL rollover
+
+The offline named-lists.vec corpus covers 41 checks per synthetic profile
+(820 total). Only the original issuer is pinned. Cases include a same-name
+replacement key, delegated CRL signing, independent signer status, named
+distribution points, reason coverage and delta lists. Pass multi-cases.vec --named-rollover named-lists.vec to the native policy runner.
+
+The fixtures use public test keys and reserved names. They establish no
+production parameter assignments or hardware compatibility.

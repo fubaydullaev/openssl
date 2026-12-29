@@ -485,9 +485,118 @@ static int linked_lists(const std::string& file) {
 }
 
 
+static int named_rollover(const std::string& file) {
+    std::ifstream input(file);
+    std::string line;
+    size_t profiles=0,checks=0;
+    while(std::getline(input,line)){
+        auto fields=split(line);
+        check(fields.size()==40,"Expected seven certificates and 33 CRLs");
+        std::vector<Ptr<X509,X509_free>> certs;
+        std::vector<Ptr<X509_CRL,X509_CRL_free>> lists;
+        for(size_t i=0;i<7;++i) certs.emplace_back(certificate(fields[i]),X509_free);
+        for(size_t i=7;i<40;++i) lists.emplace_back(crl(fields[i]),X509_CRL_free);
+        struct tm instant{};
+        check(ASN1_TIME_to_tm(X509_CRL_get0_lastUpdate(lists[0].get()),&instant)==1,"Invalid evidence time");
+        auto when=std::chrono::sys_days(std::chrono::year(instant.tm_year+1900)/unsigned(instant.tm_mon+1)/unsigned(instant.tm_mday))
+            +std::chrono::hours(instant.tm_hour)+std::chrono::minutes(instant.tm_min)+std::chrono::seconds(instant.tm_sec);
+        auto validate_case=[&](int target,std::initializer_list<int> supplied,std::initializer_list<int> candidates){
+            Ptr<X509_STORE,X509_STORE_free> store(X509_STORE_new(),X509_STORE_free);
+            Ptr<STACK_OF(X509),free_stack> untrusted(sk_X509_new_null(),free_stack);
+            check(store&&untrusted&&X509_STORE_add_cert(store.get(),certs[0].get())==1,"Set rotation anchor");
+            for(int index:candidates) check(sk_X509_push(untrusted.get(),certs.at(index).get())>0,"Add rollover certificate");
+            Ptr<STACK_OF(X509_CRL),free_crl_stack> evidence(sk_X509_CRL_new_null(),free_crl_stack);
+            check(bool(evidence),"Allocate named CRL evidence");
+            for(auto index:supplied){
+                auto* list=lists.at(index-7).get();
+                check(list && X509_CRL_up_ref(list)==1,"Reference evidence");
+                if(sk_X509_CRL_push(evidence.get(),list)<=0){
+                    X509_CRL_free(list);
+                    throw std::runtime_error("Supply named list");
+                }
+            }
+            Ptr<X509_STORE_CTX,X509_STORE_CTX_free> ctx(X509_STORE_CTX_new(),X509_STORE_CTX_free);
+            check(ctx&&X509_STORE_CTX_init(ctx.get(),store.get(),certs[target].get(),untrusted.get())==1,"Initialize rotation path");
+            X509_STORE_CTX_set0_crls(ctx.get(),evidence.get());
+            X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
+            X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
+            X509_VERIFY_PARAM_set_auth_level(param,1);
+            check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT|X509_V_FLAG_USE_DELTAS)==1,"Enable CRL checks");
+            const int ok=X509_verify_cert(ctx.get());
+            const int error=X509_STORE_CTX_get_error(ctx.get());
+            check(ok>=0 && ((ok==1)==(error==X509_V_OK)),"Internal PKIX error");
+            ERR_clear_error();
+            return error;
+        };
+        // The store's default lookup is indexed by the certificate's issuer.
+        // Pass signed lists explicitly to include distinct delegated issuers.
+        // Each supplied signer remains untrusted and has its own status check.
+        auto expect=[&](const char* label,int target,std::initializer_list<int> candidates,
+                        std::initializer_list<int> supplied,int expected,int expected_target) {
+            int result=X509_V_OK;
+            int failed=target;
+            for(int index:candidates){
+                result=validate_case(index,supplied,candidates);
+                if(result!=X509_V_OK){failed=index;break;}
+            }
+            if(result==X509_V_OK) result=validate_case(target,supplied,candidates);
+            if(result!=expected || failed!=expected_target){
+                throw std::runtime_error(std::string(label)+" target "+std::to_string(failed)+": "+
+                                         X509_verify_cert_error_string(result));
+            }
+            ++checks;
+        };
+        expect("Named complete", 2, {1}, {7,11}, X509_V_OK, 2);
+        expect("Named complete revoked", 2, {1}, {7,12}, X509_V_ERR_CERT_REVOKED, 2);
+        expect("Named delta revoked", 2, {1}, {7,11,13}, X509_V_ERR_CERT_REVOKED, 2);
+        expect("Named replacement reasons", 2, {1}, {7,14,15}, X509_V_OK, 2);
+        expect("Only one partition", 2, {1}, {7,14}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 2);
+        expect("Missing signer status", 2, {1}, {11}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 1);
+        expect("Signer status wrong DP", 2, {1}, {17,11}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 1);
+        expect("Leaf wrong DP", 2, {1}, {7,16}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 2);
+        expect("No replacement", 2, {}, {7,11}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 2);
+        expect("Revoked replacement", 2, {1}, {8,11}, X509_V_ERR_CERT_REVOKED, 1);
+        expect("Delta revoked replacement", 2, {1}, {7,29,11}, X509_V_ERR_CERT_REVOKED, 1);
+        expect("Indirect complete", 3, {1,4}, {7,9,18}, X509_V_OK, 3);
+        expect("Indirect complete revoked", 3, {1,4}, {7,9,19}, X509_V_ERR_CERT_REVOKED, 3);
+        expect("Other issuer serial collision", 3, {1,4}, {7,9,20}, X509_V_OK, 3);
+        expect("Indirect delta revoked", 3, {1,4}, {7,9,18,21}, X509_V_ERR_CERT_REVOKED, 3);
+        expect("Other issuer delta collision", 3, {1,4}, {7,9,18,22}, X509_V_OK, 3);
+        expect("Indirect partitioned", 3, {1,4}, {7,9,25,26}, X509_V_OK, 3);
+        expect("Indirect partitioned revoked", 3, {1,4}, {7,9,27,26}, X509_V_ERR_CERT_REVOKED, 3);
+        expect("Indirect missing coverage", 3, {1,4}, {7,9,25}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 3);
+        expect("No indirect flag", 3, {1,4}, {7,9,23}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 3);
+        expect("Wrong delegate name", 6, {1,4}, {7,9,18}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 6);
+        expect("Wrong indirect DP", 3, {1,4}, {7,9,24}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 3);
+        expect("Missing delegate", 3, {1}, {7,9,18}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 3);
+        expect("Missing link for delegate", 3, {4}, {7,9,18}, X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY, 4);
+        expect("Unauthorized key usage", 3, {1,5}, {7,9,18}, X509_V_ERR_KEYUSAGE_NO_CRL_SIGN, 3);
+        expect("Missing delegate status", 3, {1,4}, {7,18}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 4);
+        expect("Missing CA link status", 3, {1,4}, {9,18}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 1);
+        expect("Revoked delegate", 3, {1,4}, {7,10,18}, X509_V_ERR_CERT_REVOKED, 4);
+        expect("Delta revoked delegate", 3, {1,4}, {7,9,30,18}, X509_V_ERR_CERT_REVOKED, 4);
+        expect("Revoked CA above delegate", 3, {1,4}, {8,9,18}, X509_V_ERR_CERT_REVOKED, 1);
+        expect("Wrong indirect key", 3, {1,4}, {7,9,28}, X509_V_ERR_CRL_SIGNATURE_FAILURE, 3);
+        expect("No certificateIssuer defaults to list issuer", 3, {1,4}, {7,9,31}, X509_V_OK, 3);
+        expect("User scope with independent link status", 2, {1}, {7,32}, X509_V_OK, 2);
+        expect("User scope missing link coverage", 2, {1}, {32}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 1);
+        expect("CA scope excludes leaf", 2, {1}, {7,33}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 2);
+        expect("Inherited matching issuer", 3, {1,4}, {7,9,34}, X509_V_ERR_CERT_REVOKED, 3);
+        expect("Inherited unrelated issuer", 3, {1,4}, {7,9,35}, X509_V_OK, 3);
+        expect("Inherited matching delta issuer", 3, {1,4}, {7,9,18,36}, X509_V_ERR_CERT_REVOKED, 3);
+        expect("Inherited unrelated delta issuer", 3, {1,4}, {7,9,18,37}, X509_V_OK, 3);
+        expect("Other indirect endpoint delta", 3, {1,4}, {7,9,18,38}, X509_V_OK, 3);
+        expect("Other replacement endpoint delta", 2, {1}, {7,11,39}, X509_V_OK, 2);
+        ++profiles;
+    }
+    check(profiles==20 && checks==820,"Unexpected scoped signer test inventory");
+    std::cout<<checks<<" OpenSSL named rollover checks passed\n";
+    return 0;
+}
+
 int main(int argc,char** argv){
     try{
-        check(argc==4 || (argc==5 && (std::string(argv[3])=="--rotation" || std::string(argv[3])=="--linked-lists")),"Usage: module-dir multi-cases.vec (policy-cases.vec | --rotation rotation.vec | --linked-lists linked-lists.vec)");
+        check(argc==4 || (argc==5 && (std::string(argv[3])=="--rotation" || std::string(argv[3])=="--linked-lists" || std::string(argv[3])=="--named-rollover")),"Usage: module-dir multi-cases.vec (policy-cases.vec | --rotation rotation.vec | --linked-lists linked-lists.vec | --named-rollover named-lists.vec)");
         std::ifstream domains_file(argv[2]);std::string line;
         while(std::getline(domains_file,line)){auto f=split(line);check(f.size()==13,"Invalid curve record");int i=std::stoi(f[0]);if(i%9==0)domains.at(i/9)=f;}
         for(const auto& f:domains)check(f.size()==13,"Missing curve");
@@ -500,6 +609,7 @@ int main(int argc,char** argv){
         check(def&&prov,"Load providers");
 #endif
         register_test_profile();
+        if(argc==5 && std::string(argv[3])=="--named-rollover") return named_rollover(argv[4]);
         if(argc==5 && std::string(argv[3])=="--linked-lists") return linked_lists(argv[4]);
         if(argc==5) return rotation(argv[4]);
         std::ifstream input(argv[3]);check(bool(input),"Open policy corpus");
