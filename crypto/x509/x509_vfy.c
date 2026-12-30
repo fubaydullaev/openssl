@@ -1589,6 +1589,22 @@ int ossl_x509_check_crl_time(X509_STORE_CTX *ctx, X509_CRL *crl, int notify)
     return 1;
 }
 
+/* A speculative signature check must not leak errors into the caller.
+ * Normal path, usage and signature checks still apply to the winner.
+ */
+static int crl_candidate_signed(X509_STORE_CTX *ctx, X509_CRL *list, X509 *issuer)
+{
+    EVP_PKEY *key;
+    int ok;
+
+    ERR_set_mark();
+    key = X509_get0_pubkey(issuer);
+    ok = key != NULL
+        && ossl_x509_crl_verify_ex(list, key, ctx->libctx, ctx->propq) > 0;
+    ERR_pop_to_mark();
+    return ok;
+}
+
 static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
     X509 **pissuer, int *pscore, unsigned int *preasons,
     STACK_OF(X509_CRL) *crls, STACK_OF(X509_NAME) **crldp_names,
@@ -1622,7 +1638,14 @@ static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
              * ASN1_TIME_diff never returns inconsistent signs for |day|
              * and |sec|.
              */
-            if (day <= 0 && sec <= 0)
+            if (day < 0 || sec < 0)
+                continue;
+            /* For identical update times prefer authenticated evidence
+             * from the same issuer over an unverifiable first candidate. */
+            if (day == 0 && sec == 0
+                && (crl_issuer == NULL || crl_issuer != best_crl_issuer
+                    || crl_candidate_signed(ctx, best_crl, best_crl_issuer)
+                    || !crl_candidate_signed(ctx, crl, crl_issuer)))
                 continue;
         }
         best_crl = crl;

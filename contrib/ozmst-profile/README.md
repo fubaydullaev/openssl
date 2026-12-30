@@ -568,3 +568,17 @@ marker with one directoryName per transition, and rejects duplicate issuer
 and serial pairs. Each profile has eight invalid lists, two valid paths and
 two revocations. The additional checks are local to the test runner. Other
 applications using the provider need their own path validation policy.
+
+### Native equal-time CRL selection
+
+Build from the fork root with a freshly built shared library and GCC:
+
+    g++ -std=c++20 -Iinclude contrib/ozmst-profile/crl_selection.cpp ./libcrypto.dll.a -o regression.exe
+    ./regression.exe /path/to/named-lists.vec
+
+The synthetic named corpus is shared with the SignServer fork. The test
+uses ephemeral RSA signatures to isolate native store selection. It checks
+clear, revoked, wrong-key-only, both mixed orders for both leaf states and
+a duplicate. The tie-break applies only at equal scores and update times
+with the same issuer certificate. It does not resolve contradictory lists
+that both authenticate. No national signature mapping is inferred.
