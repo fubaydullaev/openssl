@@ -582,5 +582,14 @@ clear, revoked, wrong-key-only, both mixed orders for both leaf states and
 a duplicate. The tie-break applies only at equal scores and update times
 with the same issuer certificate. Two authenticated lists with matching
 numbers, authority identifiers and issuing distribution points but distinct
-signed bodies produce X509_V_ERR_CRL_VERIFY_FAILED. The 240 decisions
+signed bodies produce X509_V_ERR_CRL_VERIFY_FAILED. The 480 decisions
 include both orders with and without a wrong-key alternative. No national signature mapping is inferred.
+
+With delta processing enabled and Freshest CRL evidence, the native
+selector ranks current deltas authenticated by the selected issuer by
+CRL number. Differing signed bodies at the highest authenticated number
+fail validation. If no candidate authenticates, normal validation checks
+the first compatible candidate so that a wrong-key-only list still fails.
+The runner re-parses generated alternatives after signing to refresh
+cached extension values. The extra cases cover a newer number, duplicates,
+contradictory deltas and wrong signing keys for both leaf states.

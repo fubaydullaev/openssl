@@ -57,10 +57,35 @@ int main(int argc,char** argv){
             auto* list=d2i_X509_CRL(nullptr,&ptr,der.size());
             lists.emplace_back(list,X509_CRL_free);
             // Re-sign only the evidence supplied by the cases below.
-            if(i!=7 && i!=9 && i!=18 && i!=19 && i!=28) continue;
+            if(i!=7 && i!=9 && i!=18 && i!=19 && i!=21 && i!=22 && i!=28) continue;
             int key=i==7?0:i==9?1:i==28?7:4;
             check(list && X509_CRL_sign(list,keys[key].get(),EVP_sha256())>0,"list");
         }
+        // Derive independent negative and newer-number controls from the
+        // authenticated indirect deltas without changing the shared corpus.
+        auto variant=[&](int source,int signer,bool newer){
+            Ptr<X509_CRL,X509_CRL_free> copy(X509_CRL_dup(lists.at(source-7).get()),X509_CRL_free);
+            check(bool(copy),"Clone delta");
+            if(newer){
+                Ptr<ASN1_INTEGER,ASN1_INTEGER_free> number(ASN1_INTEGER_new(),ASN1_INTEGER_free);
+                check(number && ASN1_INTEGER_set(number.get(),12)==1,"Set successor number");
+                check(X509_CRL_add1_ext_i2d(copy.get(),NID_crl_number,number.get(),0,
+                    X509V3_ADD_REPLACE_EXISTING)==1,"Replace list number");
+            }
+            check(X509_CRL_sign(copy.get(),keys[signer].get(),EVP_sha256())>0,"Sign alternative");
+            // Parse again to populate the extension cache from the signed DER.
+            const int len=i2d_X509_CRL(copy.get(),nullptr);
+            check(len>0,"Measure alternative");
+            Bytes der(len);
+            auto* write=der.data();
+            check(i2d_X509_CRL(copy.get(),&write)==len,"Encode alternative");
+            const auto* read=der.data();
+            lists.emplace_back(d2i_X509_CRL(nullptr,&read,len),X509_CRL_free);
+            check(lists.back() && read==der.data()+len,"Decode alternative");
+        };
+        variant(21,7,false); // 40: wrong-key revocation
+        variant(22,7,false); // 41: wrong-key clear
+        variant(21,4,true);  // 42: newer authenticated revocation
         struct tm instant{};
         check(ASN1_TIME_to_tm(X509_CRL_get0_lastUpdate(lists[0].get()),&instant)==1,"Invalid evidence time");
         auto when=std::chrono::sys_days(std::chrono::year(instant.tm_year+1900)/unsigned(instant.tm_mon+1)/unsigned(instant.tm_mday))
@@ -102,7 +127,7 @@ int main(int argc,char** argv){
         auto expect=[&](std::vector<int> ids,int expected){
             int actual=validate_case(3,ids,{1,4});
             if(actual!=expected){
-                std::cerr<<"Profile "<<profiles<<" case "<<checks%12
+                std::cerr<<"Profile "<<profiles<<" case "<<checks%24
                          <<" expected "<<expected<<" got "<<actual<<std::endl;
                 return false;
             }
@@ -120,9 +145,21 @@ int main(int argc,char** argv){
             || !expect({19,18,9,7},X509_V_ERR_CRL_VERIFY_FAILED)
             || !expect({7,9,28,18,19},X509_V_ERR_CRL_VERIFY_FAILED)
             || !expect({19,18,28,9,7},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({7,9,18,21},X509_V_ERR_CERT_REVOKED)
+            || !expect({7,9,18,22},X509_V_OK)
+            || !expect({7,9,18,21,22},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({22,21,18,9,7},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({7,9,18,40},X509_V_ERR_CRL_SIGNATURE_FAILURE)
+            || !expect({7,9,18,40,22},X509_V_OK)
+            || !expect({22,40,18,9,7},X509_V_OK)
+            || !expect({7,9,18,41,21},X509_V_ERR_CERT_REVOKED)
+            || !expect({21,41,18,9,7},X509_V_ERR_CERT_REVOKED)
+            || !expect({7,9,18,22,42},X509_V_ERR_CERT_REVOKED)
+            || !expect({42,22,18,9,7},X509_V_ERR_CERT_REVOKED)
+            || !expect({7,9,18,22,22},X509_V_OK)
             || !expect({7,9,18,18},X509_V_OK)) return 1;
         ++profiles;
     }
     std::cout<<checks<<" native selector decisions"<<std::endl;
-    return profiles==20 && checks==240?0:1;
+    return profiles==20 && checks==480?0:1;
 }

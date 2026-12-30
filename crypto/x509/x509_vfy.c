@@ -81,8 +81,8 @@ static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer,
 static int get_crl_delta(X509_STORE_CTX *ctx,
     X509_CRL **pcrl, X509_CRL **pdcrl, X509 *x, int *vfy_cb_err);
 static void get_delta_sk(X509_STORE_CTX *ctx, X509_CRL **dcrl,
-    int *pcrl_score, X509_CRL *base,
-    STACK_OF(X509_CRL) *crls);
+    int *pcrl_score, X509_CRL *base, X509 *issuer,
+    STACK_OF(X509_CRL) *crls, int *vfy_cb_err);
 static void crl_akid_check(X509_STORE_CTX *ctx, X509_CRL *crl, X509 **pissuer,
     int *pcrl_score);
 static int matching_crl_issuer_and_akid(const X509_CRL *crl,
@@ -1697,7 +1697,9 @@ static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
         *preasons = best_reasons;
         X509_CRL_free(*pdcrl);
         *pdcrl = NULL;
-        get_delta_sk(ctx, pdcrl, pscore, best_crl, crls);
+        get_delta_sk(ctx, pdcrl, pscore, best_crl, best_crl_issuer, crls, vfy_cb_err);
+        if (*vfy_cb_err != X509_V_OK)
+            return 0;
     }
 
     if (best_score >= CRL_SCORE_VALID)
@@ -1767,36 +1769,54 @@ static int check_delta_base(X509_CRL *delta, X509_CRL *base)
 }
 
 /*
- * For a given base CRL find a delta... maybe extend to delta scoring or
- * retrieve a chain of deltas...
+ * Prefer the highest authenticated current delta. Keep the first matching
+ * candidate for normal validation diagnostics if none can be authenticated.
  */
 static void get_delta_sk(X509_STORE_CTX *ctx, X509_CRL **dcrl, int *pscore,
-    X509_CRL *base, STACK_OF(X509_CRL) *crls)
+    X509_CRL *base, X509 *issuer, STACK_OF(X509_CRL) *crls, int *vfy_cb_err)
 {
-    X509_CRL *delta;
-    int i;
+    X509_CRL *first = NULL, *best = NULL;
+    int i, conflict = 0;
 
     if ((ctx->param->flags & X509_V_FLAG_USE_DELTAS) == 0)
         return;
     if (((ctx->current_cert->ex_flags | base->flags) & EXFLAG_FRESHEST) == 0)
         return;
     for (i = 0; i < sk_X509_CRL_num(crls); i++) {
-        delta = sk_X509_CRL_value(crls, i);
-        if (check_delta_base(delta, base)) {
-            if (!X509_CRL_up_ref(delta)) {
-                *dcrl = NULL;
-                return;
-            }
+        X509_CRL *delta = sk_X509_CRL_value(crls, i);
+        int cmp;
 
-            *dcrl = delta;
-
-            if (ossl_x509_check_crl_time(ctx, delta, 0))
-                *pscore |= CRL_SCORE_TIME_DELTA;
-
-            return;
+        if (!check_delta_base(delta, base))
+            continue;
+        if (first == NULL)
+            first = delta;
+        if (issuer == NULL || !ossl_x509_check_crl_time(ctx, delta, 0))
+            continue;
+        cmp = best == NULL ? 1 : ASN1_INTEGER_cmp(delta->crl_number, best->crl_number);
+        if (cmp < 0 || !crl_candidate_signed(ctx, delta, issuer))
+            continue;
+        if (cmp > 0) {
+            best = delta;
+            conflict = 0;
+        } else if (crl_signed_conflict(best, delta)) {
+            conflict = 1;
         }
     }
-    *dcrl = NULL;
+    if (conflict) {
+        *vfy_cb_err = X509_V_ERR_CRL_VERIFY_FAILED;
+        return;
+    }
+    if (best == NULL)
+        best = first;
+    if (best != NULL) {
+        if (!X509_CRL_up_ref(best)) {
+            *vfy_cb_err = X509_V_ERR_OUT_OF_MEM;
+            return;
+        }
+        *dcrl = best;
+        if (ossl_x509_check_crl_time(ctx, best, 0))
+            *pscore |= CRL_SCORE_TIME_DELTA;
+    }
 }
 
 /**
