@@ -102,7 +102,7 @@ int main(int argc,char** argv){
         auto expect=[&](std::vector<int> ids,int expected){
             int actual=validate_case(3,ids,{1,4});
             if(actual!=expected){
-                std::cerr<<"Profile "<<profiles<<" case "<<checks%8
+                std::cerr<<"Profile "<<profiles<<" case "<<checks%12
                          <<" expected "<<expected<<" got "<<actual<<std::endl;
                 return false;
             }
@@ -116,9 +116,13 @@ int main(int argc,char** argv){
             || !expect({28,18,9,7},X509_V_OK)
             || !expect({7,9,19,28},X509_V_ERR_CERT_REVOKED)
             || !expect({28,19,9,7},X509_V_ERR_CERT_REVOKED)
+            || !expect({7,9,18,19},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({19,18,9,7},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({7,9,28,18,19},X509_V_ERR_CRL_VERIFY_FAILED)
+            || !expect({19,18,28,9,7},X509_V_ERR_CRL_VERIFY_FAILED)
             || !expect({7,9,18,18},X509_V_OK)) return 1;
         ++profiles;
     }
     std::cout<<checks<<" native selector decisions"<<std::endl;
-    return profiles==20 && checks==160?0:1;
+    return profiles==20 && checks==240?0:1;
 }

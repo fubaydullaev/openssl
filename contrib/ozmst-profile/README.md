@@ -580,5 +580,7 @@ The synthetic named corpus is shared with the SignServer fork. The test
 uses ephemeral RSA signatures to isolate native store selection. It checks
 clear, revoked, wrong-key-only, both mixed orders for both leaf states and
 a duplicate. The tie-break applies only at equal scores and update times
-with the same issuer certificate. It does not resolve contradictory lists
-that both authenticate. No national signature mapping is inferred.
+with the same issuer certificate. Two authenticated lists with matching
+numbers, authority identifiers and issuing distribution points but distinct
+signed bodies produce X509_V_ERR_CRL_VERIFY_FAILED. The 240 decisions
+include both orders with and without a wrong-key alternative. No national signature mapping is inferred.

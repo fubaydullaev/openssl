@@ -1605,6 +1605,30 @@ static int crl_candidate_signed(X509_STORE_CTX *ctx, X509_CRL *list, X509 *issue
     return ok;
 }
 
+static int crl_extension_match(X509_CRL *a, X509_CRL *b, int nid);
+
+/* A re-signature of identical evidence is not a second issuer decision.
+ * Compare the signed encoding, excluding the outer signature. */
+static int crl_signed_conflict(X509_CRL *a, X509_CRL *b)
+{
+    unsigned char *left = NULL, *right = NULL;
+    int len, other, conflict;
+
+    if (a == b || a->crl_number == NULL || b->crl_number == NULL
+        || ASN1_INTEGER_cmp(a->crl_number, b->crl_number) != 0
+        || X509_NAME_cmp(X509_CRL_get_issuer(a), X509_CRL_get_issuer(b)) != 0
+        || !crl_extension_match(a, b, NID_issuing_distribution_point)
+        || !crl_extension_match(a, b, NID_authority_key_identifier))
+        return 0;
+
+    len = i2d_X509_CRL_INFO(&a->crl, &left);
+    other = i2d_X509_CRL_INFO(&b->crl, &right);
+    conflict = len <= 0 || len != other || memcmp(left, right, len) != 0;
+    OPENSSL_free(left);
+    OPENSSL_free(right);
+    return conflict;
+}
+
 static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
     X509 **pissuer, int *pscore, unsigned int *preasons,
     STACK_OF(X509_CRL) *crls, STACK_OF(X509_NAME) **crldp_names,
@@ -1642,11 +1666,20 @@ static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
                 continue;
             /* For identical update times prefer authenticated evidence
              * from the same issuer over an unverifiable first candidate. */
-            if (day == 0 && sec == 0
-                && (crl_issuer == NULL || crl_issuer != best_crl_issuer
-                    || crl_candidate_signed(ctx, best_crl, best_crl_issuer)
-                    || !crl_candidate_signed(ctx, crl, crl_issuer)))
-                continue;
+            if (day == 0 && sec == 0) {
+                if (crl_issuer == NULL || crl_issuer != best_crl_issuer)
+                    continue;
+                if (crl_candidate_signed(ctx, best_crl, best_crl_issuer)) {
+                    if (crl_signed_conflict(best_crl, crl)
+                        && crl_candidate_signed(ctx, crl, crl_issuer)) {
+                        *vfy_cb_err = X509_V_ERR_CRL_VERIFY_FAILED;
+                        return 0;
+                    }
+                    continue;
+                }
+                if (!crl_candidate_signed(ctx, crl, crl_issuer))
+                    continue;
+            }
         }
         best_crl = crl;
         best_crl_issuer = crl_issuer;
