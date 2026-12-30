@@ -603,7 +603,7 @@ static int named_rollover(const std::string& file, bool controls) {
         // Validate every supplied list before OpenSSL can reorder its entries.
         std::vector<bool> well_formed;
         for(const auto& list : lists) well_formed.push_back(valid_entry_issuers(list.get()));
-        auto validate_case=[&](int target,std::initializer_list<int> supplied,std::initializer_list<int> candidates)->int{
+        auto validate_case=[&](int target,const std::vector<int>& supplied,std::initializer_list<int> candidates)->int{
             for(int index : supplied) {
                 if(!well_formed.at(index-7)) return X509_V_ERR_INVALID_EXTENSION;
             }
@@ -677,6 +677,67 @@ static int named_rollover(const std::string& file, bool controls) {
         expect("No replacement", 2, {}, {7,11}, X509_V_ERR_DIFFERENT_CRL_SCOPE, 2);
         expect("Revoked replacement", 2, {1}, {8,11}, X509_V_ERR_CERT_REVOKED, 1);
         expect("Delta revoked replacement", 2, {1}, {7,29,11}, X509_V_ERR_CERT_REVOKED, 1);
+        auto indirect=[&](const char* label,std::initializer_list<int> evidence,bool conflict){
+            // Only the pinned test chain may authorize this delegated signer.
+            for(int signer:{1,4}){
+                check(validate_case(signer,{7,9},{1,4})==X509_V_OK,"Invalid delegated path");
+            }
+            X509* delegate=certs.at(4).get();
+            check((X509_get_key_usage(delegate)&KU_CRL_SIGN)!=0,"Unauthorized delegate");
+            std::map<std::tuple<Bytes,Bytes,Bytes,bool>,Bytes> seen;
+            bool contradiction=false;
+            std::vector<int> authenticated{7,9};
+            auto at=std::chrono::system_clock::to_time_t(when);
+            for(int id:evidence){
+                if(id==7 || id==9) continue;
+                auto* list=lists.at(id-7).get();
+                check(well_formed.at(id-7) && X509_NAME_cmp(X509_CRL_get_issuer(list),
+                      X509_get_subject_name(delegate))==0,"Invalid delegated evidence");
+                int signature=X509_CRL_verify(list,X509_get0_pubkey(delegate));
+                check(signature>=0,"Delegated verification failed internally");
+                if(signature==0){
+                    ERR_clear_error();
+                    continue;
+                }
+                check(X509_cmp_time(X509_CRL_get0_lastUpdate(list),&at)==-1 &&
+                      X509_CRL_get0_nextUpdate(list) && X509_cmp_time(X509_CRL_get0_nextUpdate(list),&at)==1,
+                      "Out-of-date delegated evidence");
+                authenticated.push_back(id);
+                auto ext=[&](int nid){
+                    int pos=X509_CRL_get_ext_by_NID(list,nid,-1);
+                    if(pos<0) return Bytes{};
+                    auto* data=X509_EXTENSION_get_data(X509_CRL_get_ext(list,pos));
+                    auto* first=ASN1_STRING_get0_data(data);
+                    return Bytes(first,first+ASN1_STRING_length(data));
+                };
+                auto number=ext(NID_crl_number);
+                check(!number.empty(),"Missing delegated number");
+                auto key=std::make_tuple(number,ext(NID_authority_key_identifier),
+                                         ext(NID_issuing_distribution_point),!ext(NID_delta_crl).empty());
+                Ptr<X509_CRL,X509_CRL_free> copy(X509_CRL_dup(list),X509_CRL_free);
+                check(bool(copy),"Copy delegated CRL");
+                int len=i2d_re_X509_CRL_tbs(copy.get(),nullptr);
+                check(len>0,"Measure delegated list");
+                Bytes body(len);
+                auto* ptr=body.data();
+                check(i2d_re_X509_CRL_tbs(copy.get(),&ptr)==len,"Encode delegated list");
+                auto [it,added]=seen.emplace(key,body);
+                if(!added && it->second!=body) contradiction=true;
+            }
+            check(!seen.empty() && contradiction==conflict,label);
+            if(!conflict) check(validate_case(3,authenticated,{1,4})==X509_V_OK,label);
+            ++checks;
+        };
+        indirect("Indirect conflict",{7,9,18,19},true);
+        indirect("Reverse indirect conflict",{19,18,9,7},true);
+        indirect("Delta conflict",{7,9,18,21,22},true);
+        indirect("Reverse delta conflict",{22,21,18,9,7},true);
+        indirect("Partition conflict",{7,9,25,26,27},true);
+        indirect("Reverse partition conflict",{27,26,25,9,7},true);
+        indirect("Duplicate",{7,9,18,18},false);
+        indirect("Reverse duplicate",{18,18,9,7},false);
+        indirect("Wrong key alternative",{7,9,18,28},false);
+        indirect("Reverse wrong key alternative",{28,18,9,7},false);
         expect("Indirect complete", 3, {1,4}, {7,9,18}, X509_V_OK, 3);
         expect("Indirect complete revoked", 3, {1,4}, {7,9,19}, X509_V_ERR_CERT_REVOKED, 3);
         expect("Other issuer serial collision", 3, {1,4}, {7,9,20}, X509_V_OK, 3);
@@ -709,7 +770,7 @@ static int named_rollover(const std::string& file, bool controls) {
         expect("Other replacement endpoint delta", 2, {1}, {7,11,39}, X509_V_OK, 2);
         ++profiles;
     }
-    check(profiles==20 && checks==(controls ? 240 : 820),"Unexpected scoped signer test inventory");
+    check(profiles==20 && checks==(controls ? 240 : 1020),"Unexpected scoped signer test inventory");
     std::cout<<checks<<" OpenSSL named rollover checks passed\n";
     return 0;
 }

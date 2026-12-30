@@ -548,8 +548,13 @@ format is a fixed test inventory with one base per key and scope.
 
 ## Named CRL rollover
 
-The offline named-lists.vec corpus covers 41 checks per synthetic profile
-(820 total). Only the original issuer is pinned. Cases include a same-name
+The offline named-lists.vec corpus covers 51 checks per synthetic profile
+(1020 total). The synthetic delegated signer runner verifies the link and
+delegate against their supporting lists. It filters wrong-key alternatives
+before native selection and rejects contradictory authenticated bodies for
+one scope, authority, number and list kind. Both orders exercise complete,
+partitioned and delta conflicts plus duplicates. This policy is local to
+the runner and uses fixed fixture indices for the support lists. Only the original issuer is pinned. Cases include a same-name
 replacement key, delegated CRL signing, independent signer status, named
 distribution points, reason coverage and delta lists. Pass multi-cases.vec --named-rollover named-lists.vec to the native policy runner.
 
