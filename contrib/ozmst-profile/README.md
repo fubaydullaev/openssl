@@ -593,3 +593,28 @@ the first compatible candidate so that a wrong-key-only list still fails.
 The runner re-parses generated alternatives after signing to refresh
 cached extension values. The extra cases cover a newer number, duplicates,
 contradictory deltas and wrong signing keys for both leaf states.
+
+### OpenSSL 4.2 synthetic provider path
+
+Build this isolated test executable against the fork headers and library:
+
+    g++ -std=c++20 -DOZMST_NATIVE_FIXTURES -Iinclude contrib/ozmst-profile/openssl_policy.cpp ./libcrypto.dll.a -o native-policy.exe
+
+Run with a dedicated module directory containing the opt-in synthetic SPKI
+test build of ozmstprov. The regular explicit-key module alone cannot decode
+the certificate profile. Keep the matching fork DLL first on PATH. From
+contrib/ozmst-profile, use the resulting executable for each argument set:
+
+    native-policy.exe MODULES multi-cases.vec --named-rollover named-lists.vec
+    native-policy.exe MODULES multi-cases.vec --issuer-controls issuer-controls.vec
+    native-policy.exe MODULES multi-cases.vec --linked-lists linked-lists.vec
+    native-policy.exe MODULES multi-cases.vec --rotation rotation.vec
+    native-policy.exe MODULES multi-cases.vec policy-cases.vec
+
+This build uses the native DER decoder and EVP signature dispatch. The
+process-local digest aliases select synthetic parameter combinations.
+The test provider reports zero security bits. The fixture mode explicitly
+uses authentication level zero and requires level one to reject the
+rollover key in every named profile. The default runner retains level one.
+Do not install the test module or use these settings to verify real keys.
+The runner still applies its own evidence checks before native selection.

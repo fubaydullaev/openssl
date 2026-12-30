@@ -32,6 +32,14 @@ using Bytes=std::vector<unsigned char>;
 using Row=std::vector<std::string>;
 template<typename T,void(*Free)(T*)> using Ptr=std::unique_ptr<T,decltype(Free)>;
 static std::array<Row,4> domains;
+#ifdef OZMST_NATIVE_FIXTURES
+#ifdef OZMST_BOTAN_BACKEND
+#error Select only one fixture backend
+#endif
+// The synthetic provider claims no production security strength.
+static constexpr int fixture_level=0;
+#else
+static constexpr int fixture_level=1;
 static int key_nid;
 static std::array<int,4> sig_nids,curve_nids;
 #ifndef OZMST_BOTAN_BACKEND
@@ -41,6 +49,8 @@ static const char* key_oid="1.2.860.3.15.2.1.2.1";
 static const char* hash_oid="1.2.860.3.15.2.3.2.1.1";
 static const char* sig_oid="1.2.860.3.15.2.1.2.2.2.";
 static const char* sbox_hex="0a040506080103070d0c0e0009020b0f050f0400020d0b09010706030c0e0a08070f0c0e09040100030b0502060a080d040a070c000f02080e0106050d0b09030706040b090c020a0108000e0f0d0305070602040d090f000a01050b080e0c030d0e04010700050a030c080f0602090b01030a09050b040f0806070e0d00020c";
+
+#endif
 
 static void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 static Bytes hex(const std::string& value){
@@ -55,6 +65,28 @@ static Row split(std::string line){
     while(std::getline(in,field,'|'))fields.push_back(field);
     return fields;
 }
+#ifdef OZMST_NATIVE_FIXTURES
+static void register_test_profile(){
+    for(int i=0;i<4;i++){
+        std::string suffix=std::to_string(i+1);
+        std::string name="OZMST-FIXTURE-MD-"+suffix;
+        std::string oid="1.3.6.1.4.1.55555.999."+suffix;
+        int md=OBJ_create(oid.c_str(),name.c_str(),name.c_str());
+        check(md && OBJ_add_sigid(NID_id_uz_ozmst_286_with_285_param_a+i,md,
+                                  NID_id_uz_ozmst_286_key_alg2)==1,"Fixture signature alias");
+    }
+}
+static X509* certificate(const std::string& value){
+    auto bytes=hex(value);
+    const unsigned char* cursor=bytes.data();
+    Ptr<X509,X509_free> cert(d2i_X509(nullptr,&cursor,bytes.size()),X509_free);
+    check(cert&&cursor==bytes.data()+bytes.size(),"Malformed certificate");
+    auto* key=X509_get0_pubkey(cert.get());
+    check(key&&EVP_PKEY_is_a(key,"OZMST286-ALG2-EXPLICIT-RAW"),"Decode synthetic SPKI");
+    return cert.release();
+}
+
+#else
 static bool oid_equal(const ASN1_OBJECT* object,const char* expected){
     Ptr<ASN1_OBJECT,ASN1_OBJECT_free> wanted(OBJ_txt2obj(expected,1),ASN1_OBJECT_free);
     return object && wanted && OBJ_cmp(object,wanted.get())==0;
@@ -237,6 +269,7 @@ static X509* certificate(const std::string& value){
     check(same,"Attaching decoded public key altered signed certificate");
     return owned.release();
 }
+#endif
 static X509_CRL* crl(const std::string& value){
     auto bytes=hex(value);const unsigned char* p=bytes.data();
     X509_CRL* result=d2i_X509_CRL(nullptr,&p,bytes.size());check(result&&p==bytes.data()+bytes.size(),"Malformed CRL");return result;
@@ -261,7 +294,7 @@ static bool validate(const Row& f,std::string& reason,int purpose=0){
     X509_STORE_CTX_set0_crls(ctx.get(),supplied.get());
     X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
     X509_VERIFY_PARAM_set_time(param,1797897600);
-    X509_VERIFY_PARAM_set_auth_level(param,1);
+    X509_VERIFY_PARAM_set_auth_level(param,fixture_level);
     if(purpose!=0)check(X509_VERIFY_PARAM_set_purpose(param,purpose)==1,"Set target purpose");
     unsigned long flags=X509_V_FLAG_POLICY_CHECK;
     if(f[2]=="true")flags|=X509_V_FLAG_EXPLICIT_POLICY;
@@ -307,7 +340,7 @@ static int rotation(const std::string& file) {
         check(ctx&&X509_STORE_CTX_init(ctx.get(),store.get(),certs[leaf].get(),untrusted.get())==1,"Initialize rotation path");
         X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
         X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
-        X509_VERIFY_PARAM_set_auth_level(param,1);
+        X509_VERIFY_PARAM_set_auth_level(param,fixture_level);
         check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT)==1,"Enable CRL checks");
         const int ok=X509_verify_cert(ctx.get());
         const int error=X509_STORE_CTX_get_error(ctx.get());
@@ -356,7 +389,7 @@ static int linked_lists(const std::string& file) {
             check(ctx&&X509_STORE_CTX_init(ctx.get(),store.get(),certs[target].get(),untrusted.get())==1,"Initialize rotation path");
             X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
             X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
-            X509_VERIFY_PARAM_set_auth_level(param,1);
+            X509_VERIFY_PARAM_set_auth_level(param,fixture_level);
             check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT|X509_V_FLAG_USE_DELTAS)==1,"Enable CRL checks");
             const int ok=X509_verify_cert(ctx.get());
             const int error=X509_STORE_CTX_get_error(ctx.get());
@@ -603,7 +636,9 @@ static int named_rollover(const std::string& file, bool controls) {
         // Validate every supplied list before OpenSSL can reorder its entries.
         std::vector<bool> well_formed;
         for(const auto& list : lists) well_formed.push_back(valid_entry_issuers(list.get()));
-        auto validate_case=[&](int target,const std::vector<int>& supplied,std::initializer_list<int> candidates)->int{
+        auto validate_case=[&](int target,const std::vector<int>& supplied,std::initializer_list<int> candidates,
+                               int level=fixture_level)->int{
+
             for(int index : supplied) {
                 if(!well_formed.at(index-7)) return X509_V_ERR_INVALID_EXTENSION;
             }
@@ -626,7 +661,7 @@ static int named_rollover(const std::string& file, bool controls) {
             X509_STORE_CTX_set0_crls(ctx.get(),evidence.get());
             X509_VERIFY_PARAM* param=X509_STORE_CTX_get0_param(ctx.get());
             X509_VERIFY_PARAM_set_time(param,std::chrono::system_clock::to_time_t(when));
-            X509_VERIFY_PARAM_set_auth_level(param,1);
+            X509_VERIFY_PARAM_set_auth_level(param,level);
             check(X509_VERIFY_PARAM_set_flags(param,X509_V_FLAG_CRL_CHECK|X509_V_FLAG_EXTENDED_CRL_SUPPORT|X509_V_FLAG_USE_DELTAS)==1,"Enable CRL checks");
             const int ok=X509_verify_cert(ctx.get());
             const int error=X509_STORE_CTX_get_error(ctx.get());
@@ -738,6 +773,10 @@ static int named_rollover(const std::string& file, bool controls) {
         indirect("Reverse duplicate",{18,18,9,7},false);
         indirect("Wrong key alternative",{7,9,18,28},false);
         indirect("Reverse wrong key alternative",{28,18,9,7},false);
+#ifdef OZMST_NATIVE_FIXTURES
+        check(validate_case(1,{7},{1,4},1)==X509_V_ERR_EE_KEY_TOO_SMALL,
+              "Synthetic fixture must fail the level-one key floor");
+#endif
         expect("Indirect complete", 3, {1,4}, {7,9,18}, X509_V_OK, 3);
         expect("Indirect complete revoked", 3, {1,4}, {7,9,19}, X509_V_ERR_CERT_REVOKED, 3);
         expect("Other issuer serial collision", 3, {1,4}, {7,9,20}, X509_V_OK, 3);
@@ -782,9 +821,15 @@ int main(int argc,char** argv){
         while(std::getline(domains_file,line)){auto f=split(line);check(f.size()==13,"Invalid curve record");int i=std::stoi(f[0]);if(i%9==0)domains.at(i/9)=f;}
         for(const auto& f:domains)check(f.size()==13,"Missing curve");
 #ifndef OZMST_BOTAN_BACKEND
+#ifdef OZMST_NATIVE_FIXTURES
+        // d2i_X509 uses the process default context in this standalone runner.
+        OSSL_LIB_CTX* backend=nullptr;
+        check(OSSL_PROVIDER_set_default_search_path(backend,argv[1])==1,"Fixture module path");
+#else
         Ptr<OSSL_LIB_CTX,OSSL_LIB_CTX_free> native(OSSL_LIB_CTX_new(),OSSL_LIB_CTX_free);
         backend=native.get();
         check(backend&&OSSL_PROVIDER_set_default_search_path(backend,argv[1])==1,"Provider search directory");
+#endif
         std::unique_ptr<OSSL_PROVIDER,decltype(&OSSL_PROVIDER_unload)> def(OSSL_PROVIDER_load(backend,"default"),OSSL_PROVIDER_unload);
         std::unique_ptr<OSSL_PROVIDER,decltype(&OSSL_PROVIDER_unload)> prov(OSSL_PROVIDER_load(backend,"ozmstprov"),OSSL_PROVIDER_unload);
         check(def&&prov,"Load providers");
