@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -379,17 +380,58 @@ static int linked_lists(const std::string& file) {
             check(bool(value),"Missing fixture revocation reason");
             return ASN1_ENUMERATED_get(value.get());
         };
-        auto check_pair=[&](const char* label,std::initializer_list<int> supplied,int expected,bool linked=true,int failed=0) {
+        // Compare authenticated evidence before the store chooses a single
+        // list. The synthetic profile has one direct rollover certificate.
+        auto conflicts=[&](const std::vector<int>& ids,bool linked) {
+            std::map<std::tuple<int,Bytes,Bytes,bool>,Bytes> seen;
+            for(int index:ids){
+                auto* list=lists.at(index-3).get();
+                auto number=extension(list,NID_crl_number);
+                if(number.empty()) continue;
+                int verified_signer=-1;
+                for(int signer=0;signer<=(linked?1:0);++signer){
+                    auto* ca=certs[signer].get();
+                    if(X509_NAME_cmp(X509_CRL_get_issuer(list),X509_get_subject_name(ca))!=0 ||
+                       !(X509_get_key_usage(ca)&KU_CRL_SIGN)) continue;
+                    if(signer==1 && X509_verify(ca,X509_get0_pubkey(certs[0].get()))!=1) continue;
+                    if(X509_CRL_verify(list,X509_get0_pubkey(ca))==1){
+                        verified_signer=signer;
+                        break;
+                    }
+                    ERR_clear_error();
+                }
+                if(verified_signer<0) continue;
+                Ptr<X509_CRL,X509_CRL_free> copy(X509_CRL_dup(list),X509_CRL_free);
+                check(bool(copy),"Copy signed list");
+                int length=i2d_re_X509_CRL_tbs(copy.get(),nullptr);
+                check(length>0,"Measure signed contents");
+                Bytes body(length);
+                unsigned char* cursor=body.data();
+                check(i2d_re_X509_CRL_tbs(copy.get(),&cursor)==length,"Encode signed contents");
+                auto scope=std::make_tuple(verified_signer,number,extension(list,NID_issuing_distribution_point),
+                                           X509_CRL_get_ext_by_NID(list,NID_delta_crl,-1)>=0);
+                auto [entry,inserted]=seen.emplace(scope,body);
+                if(!inserted && entry->second!=body) return true;
+            }
+            return false;
+        };
+        auto check_pair=[&](const char* label,std::vector<int> supplied,int expected,bool linked=true,int failed=0) {
             std::map<Bytes,std::vector<int>> groups;
             for(int index:supplied){
                 auto aki=extension(lists.at(index-3).get(),NID_authority_key_identifier);
                 check(!aki.empty(),"Missing test authority identifier");
-                groups[aki].push_back(index);
+                auto& group=groups[aki];
+                if(std::find(group.begin(),group.end(),index)==group.end()) group.push_back(index);
             }
             int outcome=X509_V_OK;
             int failed_target=0;
             for(const auto& group:groups){
                 const auto& ids=group.second;
+                if(conflicts(ids,linked)){
+                    outcome=X509_V_ERR_APPLICATION_VERIFICATION;
+                    failed_target=0;
+                    break;
+                }
                 // The generated inventory supplies a single base per IDP
                 // in a key group. OpenSSL handles CRL numbers and signatures.
                 std::vector<int> bound;
@@ -439,6 +481,18 @@ static int linked_lists(const std::string& file) {
                                          " at target "+std::to_string(failed_target));
             }
         };
+        auto both=[&](const char* label,std::vector<int> ids,int expected){
+            check_pair(label,ids,expected);
+            std::reverse(ids.begin(),ids.end());
+            check_pair(label,ids,expected);
+        };
+        check(!conflicts({4,16},true) && !conflicts({16,4},true),"Wrong key established a conflict");
+        check(!conflicts({4,17},true) && !conflicts({17,4},true),"Different signers established a conflict");
+        both("Complete conflict",{9,10,11},X509_V_ERR_APPLICATION_VERIFICATION);
+        both("Delta conflict",{3,4,5},X509_V_ERR_APPLICATION_VERIFICATION);
+        both("Partition delta conflict",{9,10,14,15},X509_V_ERR_APPLICATION_VERIFICATION);
+        both("Duplicate partition",{9,9,10},X509_V_OK);
+        both("Duplicate release",{35,36,36},X509_V_OK);
         check_pair("Original issuer", {18}, X509_V_OK, false);
         check_pair("Missing rollover certificate", {3}, X509_V_ERR_UNABLE_TO_GET_CRL, false);
         check_pair("Replacement complete list", {3}, X509_V_OK);
@@ -480,7 +534,7 @@ static int linked_lists(const std::string& file) {
         ++profiles;
     }
     check(profiles==20,"Expected 20 explicit rollover profiles");
-    std::cout<<profiles<<" profiles passed 38 OpenSSL dual-target rollover checks each\n";
+    std::cout<<profiles<<" profiles passed 48 OpenSSL dual-target rollover checks each\n";
     return 0;
 }
 

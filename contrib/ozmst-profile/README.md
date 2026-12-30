@@ -513,12 +513,18 @@ the link and leaf. The .invalid distribution point is never contacted.
 The validation time is 2026-12-22 00:00 UTC. All keys and parameter
 associations are disposable test values.
 
-The 38 cases per row distinguish target revocation from loss of the
+The 48 cases per row distinguish target revocation from loss of the
 signer's authority. They include complete and delta revocation of the
 link by its original issuer, complementary reason masks, partial
 coverage, a wrong signing key, incompatible releases, valid hold
 removal, and stale-list fallback. Only the original root is trusted.
 An intact leaf signature does not establish the CRL signer's status.
+
+The linked runner checks signed contents before store selection. It rejects
+contradictory evidence in either order for the same signing key, authority
+identifier, distribution scope, list kind and number. Repeated copies pass.
+The synthetic controls include wrong-key and alternate-authority evidence.
+This additional policy applies only to the direct rollover runner.
 
 
     ./openssl-policy.exe /path/to/provider-module-directory multi-cases.vec --linked-lists linked-lists.vec
