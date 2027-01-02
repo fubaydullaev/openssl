@@ -618,3 +618,10 @@ uses authentication level zero and requires level one to reject the
 rollover key in every named profile. The default runner retains level one.
 Do not install the test module or use these settings to verify real keys.
 The runner still applies its own evidence checks before native selection.
+
+The synthetic provider runner also checks both signature identifiers on
+each certificate and CRL before path building. It requires an algorithm
+from the four fixture profiles and absent parameters. The native library
+can verify a correctly signed object with matching explicit NULL fields,
+so this additional rule lives in fixture_algorithm.h. Its scope is the
+synthetic corpus. Profile-to-key agreement remains a provider check.

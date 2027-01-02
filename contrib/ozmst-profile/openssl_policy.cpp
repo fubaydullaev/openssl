@@ -37,6 +37,7 @@ static std::array<Row,4> domains;
 #error Select only one fixture backend
 #endif
 // The synthetic provider claims no production security strength.
+#include "fixture_algorithm.h"
 static constexpr int fixture_level=0;
 #else
 static constexpr int fixture_level=1;
@@ -81,6 +82,7 @@ static X509* certificate(const std::string& value){
     const unsigned char* cursor=bytes.data();
     Ptr<X509,X509_free> cert(d2i_X509(nullptr,&cursor,bytes.size()),X509_free);
     check(cert&&cursor==bytes.data()+bytes.size(),"Malformed certificate");
+    check(fixture_cert_algorithm(cert.get()),"Unexpected synthetic certificate algorithm");
     auto* key=X509_get0_pubkey(cert.get());
     check(key&&EVP_PKEY_is_a(key,"OZMST286-ALG2-EXPLICIT-RAW"),"Decode synthetic SPKI");
     return cert.release();
@@ -272,7 +274,13 @@ static X509* certificate(const std::string& value){
 #endif
 static X509_CRL* crl(const std::string& value){
     auto bytes=hex(value);const unsigned char* p=bytes.data();
-    X509_CRL* result=d2i_X509_CRL(nullptr,&p,bytes.size());check(result&&p==bytes.data()+bytes.size(),"Malformed CRL");return result;
+    X509_CRL* result=d2i_X509_CRL(nullptr,&p,bytes.size());
+    Ptr<X509_CRL,X509_CRL_free> parsed(result,X509_CRL_free);
+    check(result&&p==bytes.data()+bytes.size(),"Malformed CRL");
+#ifdef OZMST_NATIVE_FIXTURES
+    check(fixture_crl_algorithm(result),"Unexpected synthetic CRL algorithm");
+#endif
+    return parsed.release();
 }
 static void free_stack(STACK_OF(X509)* s){sk_X509_free(s);}
 static void free_crl_stack(STACK_OF(X509_CRL)* s){sk_X509_CRL_pop_free(s,X509_CRL_free);}
